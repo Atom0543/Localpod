@@ -222,6 +222,10 @@ object Lyrics {
 
     private fun titleMatches(n: Names, name: String) = n.titles.any { same(it, name) }
 
+    // ให้ส่วนหาปกใช้เทียบชื่อแบบเดียวกัน
+    internal fun matchTitle(n: Names, name: String) = titleMatches(n, name)
+    internal fun matchArtist(n: Names, name: String) = artistMatches(n, name)
+
     // ศิลปินต้องตรงถ้ารู้ชื่อศิลปินจริง (กันเพลงชื่อซ้ำ / เวอร์ชันคัฟเวอร์ของคนอื่น)
     private fun artistMatches(n: Names, name: String) = n.artists.isEmpty() || n.artists.any { sameArtist(it, name) }
 

@@ -59,6 +59,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Add
@@ -181,7 +183,21 @@ fun App(player: MediaController, send: ((MediaController) -> Unit) -> Unit, them
     // เลือกรูปจากเครื่องมาเป็นปกของเพลงที่กำลังตั้ง
     var coverTarget by remember { mutableStateOf<Song?>(null) }
     var cropping by remember { mutableStateOf<Pair<Song, android.graphics.Bitmap>?>(null) }
+    // หน้าเลือกปกเอง (เปิดเฉพาะตอนหาอัตโนมัติแล้วไม่แน่ใจว่าตัวไหนตรง)
+    var coverSearchFor by remember { mutableStateOf<Song?>(null) }
+    // บันทึกปกลงไฟล์เพลงจริง (ขอสิทธิ์จากระบบก่อน) ไฟล์ที่ฝังไม่ได้จะเก็บปกไว้ในแอปแทน
+    val saveCovers = rememberCoverSaver { r ->
+        val msg = when {
+            r.embedded > 0 -> "ตั้งปกแล้ว (บันทึกลงไฟล์เพลง)"
+            r.inApp > 0 -> "ตั้งปกแล้ว (เก็บไว้ในแอป เพราะไฟล์ไม่ใช่ MP3 หรือไม่ได้อนุญาตให้แก้ไฟล์)"
+            else -> "ตั้งปกไม่สำเร็จ"
+        }
+        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+    }
     val scope = rememberCoroutineScope()
+
+    // ปกที่เลือกแล้ว รอผู้ใช้ยืนยันก่อนแก้ไฟล์เพลงจริง
+    var confirmCover by remember { mutableStateOf<Pair<Song, android.graphics.Bitmap>?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { picked ->
         val target = coverTarget
         coverTarget = null
@@ -342,7 +358,8 @@ fun App(player: MediaController, send: ((MediaController) -> Unit) -> Unit, them
         add("เพิ่มเข้าคิว" to { enqueue(s, false) })
         add("เพิ่มเข้า Playlist" to { addTarget = s })
         add("แก้ชื่อเพลง/ศิลปิน" to { renameTarget = s })
-        add("ตั้งภาพปก" to { coverTarget = s; picker.launch("image/*") })
+        add("หาปก" to { coverSearchFor = s })
+        add("ตั้งภาพปกจากรูปในเครื่อง" to { coverTarget = s; picker.launch("image/*") })
         if (Covers.hasCustom(context, s.uri)) add("ลบภาพปกที่ตั้งเอง" to { Covers.removeCustom(context, s.uri) })
         add("ซ่อน" to { hide(s) })
     }
@@ -434,11 +451,51 @@ fun App(player: MediaController, send: ((MediaController) -> Unit) -> Unit, them
     cropping?.let { (song, bmp) ->
         CropDialog(bmp, { cropping = null }) { out ->
             cropping = null
-            scope.launch {
-                val ok = withContext(Dispatchers.IO) { Covers.saveCustom(context, song.uri, out) }
-                if (!ok) Toast.makeText(context, "ตั้งภาพปกไม่สำเร็จ", Toast.LENGTH_SHORT).show()
-            }
+            confirmCover = song to out
         }
+    }
+    coverSearchFor?.let { s ->
+        CoverPickerDialog(s, { coverSearchFor = null }) { bmp ->
+            coverSearchFor = null
+            confirmCover = s to bmp
+        }
+    }
+    // ถามก่อนเปลี่ยน: ปกเดิม -> ปกใหม่ กด "เปลี่ยนปก" แล้วถึงบันทึกลงไฟล์เพลง
+    confirmCover?.let { (s, bmp) ->
+        AlertDialog(
+            onDismissRequest = { confirmCover = null },
+            title = { Text("เปลี่ยนปกเพลงนี้?") },
+            text = {
+                Column {
+                    Text(s.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.height(12.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Cover(s.uri, 96.dp, corner = 12.dp)
+                            Text("ปกเดิม", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+                        }
+                        Icon(Icons.AutoMirrored.Filled.ArrowForward, null, Modifier.padding(horizontal = 12.dp))
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            androidx.compose.foundation.Image(
+                                bmp.asImageBitmap(), null,
+                                Modifier.size(96.dp).clip(RoundedCornerShape(12.dp)),
+                                contentScale = androidx.compose.ui.layout.ContentScale.Crop
+                            )
+                            Text("ปกใหม่", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Text("ปกจะถูกบันทึกลงในไฟล์เพลงจริง (แอปอื่นจะเห็นปกนี้ด้วย)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            },
+            confirmButton = {
+                TextButton({
+                    confirmCover = null
+                    saveCovers(listOf(s.uri to bmp))
+                }) { Text("เปลี่ยนปก") }
+            },
+            dismissButton = { TextButton({ confirmCover = null }) { Text("ยกเลิก") } }
+        )
     }
     renameTarget?.let { s ->
         SongEditDialog(s, { renameTarget = null }) { title, artist ->
