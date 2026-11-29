@@ -71,6 +71,15 @@
     </LinearLayout>
 
     <ImageButton
+        android:id="@+id/widget_mode"
+        android:layout_width="36dp"
+        android:layout_height="36dp"
+        android:background="@null"
+        android:contentDescription="โหมดเล่น"
+        android:padding="8dp"
+        android:src="@drawable/ic_w_repeat" />
+
+    <ImageButton
         android:id="@+id/widget_prev"
         android:layout_width="36dp"
         android:layout_height="36dp"

@@ -37,7 +37,7 @@ object Library {
                     Song(
                         id,
                         c.getString(1) ?: "ไม่มีชื่อ",
-                        c.getString(2) ?: "ไม่ทราบศิลปิน",
+                        c.getString(2)?.takeUnless { it.isBlank() || it == "<unknown>" } ?: "ไม่ทราบศิลปิน", // ไฟล์ที่ไม่มีชื่อศิลปิน ระบบส่งมาเป็น "<unknown>"
                         c.getString(3) ?: "ไม่ทราบอัลบั้ม",
                         ContentUris.withAppendedId(uri, id),
                         c.getLong(4)

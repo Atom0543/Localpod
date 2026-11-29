@@ -35,7 +35,17 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.runtime.derivedStateOf
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.layout.offset
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.draw.shadow
@@ -112,7 +122,7 @@ import kotlinx.coroutines.delay
 typealias RowAction = Pair<String, () -> Unit>
 
 @Composable
-fun App(player: MediaController, themeMode: String, onTheme: () -> Unit) {
+fun App(player: MediaController, send: ((MediaController) -> Unit) -> Unit, themeMode: String, onTheme: () -> Unit) {
     val context = LocalContext.current
     var scanned by remember { mutableStateOf<List<Song>>(emptyList()) }
     var scanning by remember { mutableStateOf(true) }
@@ -132,7 +142,12 @@ fun App(player: MediaController, themeMode: String, onTheme: () -> Unit) {
     // สแกนเพลงนอกเธรดหลัก และสแกนใหม่เองเมื่อกลับเข้าแอป หรือมีไฟล์เสียงเปลี่ยนในเครื่อง
     LaunchedEffect(refresh) {
         if (refresh > 0) delay(800) // รอให้ระบบสแกนไฟล์ใหม่เสร็จ/รวมการเปลี่ยนแปลงถี่ๆ
-        scanned = withContext(Dispatchers.IO) { Library.scan(context) }
+        scanned = withContext(Dispatchers.IO) {
+            Library.scan(context).also { list ->
+                // เพลงที่ถูกลบออกจากเครื่อง: ลบเนื้อเพลงที่เก็บไว้ออฟไลน์ของเพลงนั้นด้วย
+                Lyrics.prune(context, list.map { it.id.toString() }.toSet())
+            }
+        }
         scanning = false
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -181,11 +196,57 @@ fun App(player: MediaController, themeMode: String, onTheme: () -> Unit) {
     // ฟังก์ชันด้านล่างอาจถูกส่งต่อให้หน้าจออื่นแล้วค้างเป็นตัวเก่า (ถ้าถือ player ตัวเก่าที่ถูกปล่อยไปหลังต่อ service ใหม่ คำสั่งจะเงียบหาย)
     // จึงเรียก player ผ่าน State ที่ชี้ตัวล่าสุดเสมอ
     val livePlayer by rememberUpdatedState(player)
+    // เหตุผลเดียวกัน: รายการเพลงตอนเปิดแอปยังว่าง (สแกนอยู่) ฟังก์ชันที่ค้างตัวเก่าจะเห็นแต่รายการว่างตลอด
+    val liveSongs by rememberUpdatedState(songs)
+    // คำสั่งเล่น/หยุด/ข้ามเพลงทุกตัวผ่าน send: ถ้าการเชื่อมต่อกับตัวเล่นหลุด (เปิดแอปค้างไว้นาน/กลับเข้าทาง widget)
+    // จะต่อใหม่แล้วค่อยทำคำสั่งนั้น ไม่เงียบหายเหมือนเดิม
+    val liveSend by rememberUpdatedState(send)
 
     fun playList(list: List<Song>, index: Int) {
-        livePlayer.setMediaItems(list.map { it.toMediaItem() }, index, 0L)
-        livePlayer.prepare()
-        livePlayer.play()
+        if (list.isEmpty()) return
+        liveSend { p ->
+            p.setMediaItems(list.map { it.toMediaItem() }, index.coerceIn(0, list.lastIndex), 0L)
+            p.prepare()
+            p.play()
+        }
+    }
+
+    // สุ่มเล่นทั้งเครื่อง: เปิดโหมดสุ่ม (ตัวเดียวกับปุ่มโหมด) แล้วเริ่มที่เพลงสุ่ม
+    fun shuffleAll() {
+        val all = liveSongs
+        if (all.isEmpty()) return
+        liveSend { it.setPlayMode(2) }
+        playList(all, all.indices.random())
+    }
+
+    // ถัดไป: หมดคิวแล้วสุ่มต่อจากทั้งเครื่อง (เหมือนปุ่มบน widget) ไม่พึ่งว่า session จะยอมส่งคำสั่งต่อหรือไม่
+    fun next() {
+        liveSend { p ->
+            if (p.hasNextMediaItem()) p.seekToNextMediaItem()
+            else if (liveSongs.isNotEmpty()) playList(liveSongs.shuffled(), 0)
+        }
+    }
+
+    // ก่อนหน้า: ย้อนไปเพลงก่อนหน้าทันที (ตอนสุ่มก็ย้อนตามประวัติที่เล่นมา) ถ้าเป็นเพลงแรกของคิวจะกลับไปต้นเพลง
+    fun prev() {
+        liveSend { p ->
+            if (p.hasPreviousMediaItem()) p.seekToPreviousMediaItem() else p.seekTo(0)
+            p.resume()
+        }
+    }
+
+    // เพิ่มเข้าคิว: next = true แทรกต่อจากเพลงที่เล่นอยู่ / false ต่อท้ายคิว; ยังไม่มีคิวก็เล่นเพลงนี้เลย
+    fun enqueue(s: Song, next: Boolean) {
+        liveSend { p ->
+            if (p.mediaItemCount == 0) {
+                playList(listOf(s), 0)
+            } else {
+                // เล่นถัดไป: ต่อท้ายเพลงที่สั่งไว้ก่อนหน้า (มาก่อนเล่นก่อน) / เพิ่มเข้าคิว: ท้ายสุด
+                val at = if (next) p.playNextIndex() else p.mediaItemCount
+                p.addMediaItem(at, s.toMediaItem().asQueued())
+            }
+        }
+        Toast.makeText(context, if (next) "จะเล่นต่อจากเพลงนี้" else "เพิ่มเข้าคิวแล้ว", Toast.LENGTH_SHORT).show()
     }
 
     fun hide(song: Song) {
@@ -205,11 +266,21 @@ fun App(player: MediaController, themeMode: String, onTheme: () -> Unit) {
         Library.saveHidden(context, hidden)
     }
 
-    // ว่าง หรือเท่าชื่อเดิม = กลับไปใช้ชื่อเดิม
-    fun rename(song: Song, name: String) {
-        val original = scanned.firstOrNull { it.id == song.id }?.title ?: song.title
-        renames = if (name.isBlank() || name == original) renames - song.id else renames + (song.id to name)
+    // พิมพ์ชื่อเพลง + ศิลปินเอง: ว่าง หรือเท่าค่าจากไฟล์ = กลับไปใช้ค่าจากไฟล์
+    fun rename(song: Song, title: String, artist: String) {
+        val orig = scanned.firstOrNull { it.id == song.id } ?: song
+        renames = if (title.isBlank() || title == orig.title) renames - song.id else renames + (song.id to title)
+        artists = if (artist.isBlank() || artist == orig.artist) artists - song.id else artists + (song.id to artist)
         UserData.saveRenames(context, renames)
+        UserData.saveArtists(context, artists)
+        // เพลงนี้อยู่ในคิว: เปลี่ยนชื่อที่แสดง (การ์ด/แจ้งเตือน/widget) ทันที เก็บปกเดิมไว้ uri เดิมจึงเล่นต่อไม่สะดุด
+        for (i in 0 until livePlayer.mediaItemCount) {
+            val item = livePlayer.getMediaItemAt(i)
+            if (item.mediaId != song.id.toString()) continue
+            val meta = item.mediaMetadata.buildUpon()
+                .setTitle(renames[song.id] ?: orig.title).setArtist(artists[song.id] ?: orig.artist).build()
+            livePlayer.replaceMediaItem(i, item.buildUpon().setMediaMetadata(meta).build())
+        }
     }
 
     // ใช้ผลจากหน้า "จัดชื่อเพลง": เก็บเป็นชื่อที่ทับไว้ (ถ้าเท่าชื่อเดิมจากไฟล์ก็ลบการทับออก)
@@ -249,28 +320,38 @@ fun App(player: MediaController, themeMode: String, onTheme: () -> Unit) {
         setPlaylists(playlists.map { if (it.id == p.id) it.copy(songIds = it.songIds + s.id) else it })
     }
 
+    // หยุดแล้วกดเล่นต่อได้เสมอ: resume() เตรียมตัวเล่นใหม่ถ้าหยุดนิ่ง และย้อนต้นคิวถ้าเล่นจบคิวไปแล้ว
     fun playPause() {
-        if (livePlayer.mediaItemCount == 0 && songs.isNotEmpty()) {
-            playList(songs, 0)
-        } else if (livePlayer.isPlaying) {
-            livePlayer.pause()
-        } else {
-            livePlayer.play()
+        liveSend { p ->
+            if (p.mediaItemCount == 0) {
+                if (liveSongs.isNotEmpty()) playList(liveSongs, 0)
+            } else if (p.showsPause()) {
+                p.pause()
+            } else {
+                p.resume()
+            }
         }
     }
 
+    // หน้าเต็มของเพลงที่เล่นอยู่ (แตะแถบเพลงด้านล่างเพื่อเปิด)
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val currentSong = songs.firstOrNull { it.id.toString() == player.currentMediaItem?.mediaId }
+
     fun actionsFor(s: Song): List<RowAction> = buildList {
+        add("เล่นถัดไป" to { enqueue(s, true) })
+        add("เพิ่มเข้าคิว" to { enqueue(s, false) })
         add("เพิ่มเข้า Playlist" to { addTarget = s })
-        add("เปลี่ยนชื่อ" to { renameTarget = s })
+        add("แก้ชื่อเพลง/ศิลปิน" to { renameTarget = s })
         add("ตั้งภาพปก" to { coverTarget = s; picker.launch("image/*") })
         if (Covers.hasCustom(context, s.uri)) add("ลบภาพปกที่ตั้งเอง" to { Covers.removeCustom(context, s.uri) })
         add("ซ่อน" to { hide(s) })
     }
 
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
-        HorizontalPager(pager, Modifier.weight(1f)) { page ->
+        HorizontalPager(pager, Modifier.weight(1f), userScrollEnabled = !expanded) { page ->
             if (page == 1) {
-                IpodScreen(songs, playlists, livePlayer, tick, themeMode, onTheme, ::playList, ::playPause)
+                IpodScreen(songs, playlists, livePlayer, tick, themeMode, onTheme, ::playList, ::playPause, ::shuffleAll, ::next, ::prev)
             } else if (screen == "hidden") {
                 BackHandler { screen = "player" }
                 HiddenScreen(hiddenSongs, ::unhide) { screen = "player" }
@@ -284,11 +365,13 @@ fun App(player: MediaController, themeMode: String, onTheme: () -> Unit) {
                     onDelete = { p -> setPlaylists(playlists.filter { it.id != p.id }) },
                     onAddSongs = { p, list -> setPlaylists(playlists.map { if (it.id == p.id) it.copy(songIds = it.songIds + list.map { s -> s.id }.filter { id -> id !in it.songIds }) else it }) },
                     onRemove = { p, s -> setPlaylists(playlists.map { if (it.id == p.id) it.copy(songIds = it.songIds - s.id) else it }) },
+                    onQueue = ::enqueue,
                     onBack = { screen = "player" }
                 )
             } else {
                 NormalScreen(
-                    songs, scanning, player, tick, themeMode, onTheme, ::playList, ::actionsFor, ::playPause,
+                    songs, scanning, player, tick, themeMode, onTheme, ::playList, ::actionsFor, ::playPause, ::prev, ::next, ::shuffleAll,
+                    onExpand = { expanded = true },
                     onOpenHidden = { screen = "hidden" }, onOpenPlaylists = { screen = "playlists" }, onOpenTidy = { screen = "tidy" }
                 )
             }
@@ -307,6 +390,46 @@ fun App(player: MediaController, themeMode: String, onTheme: () -> Unit) {
             }
         }
     }
+    // หน้าเพลงเต็มจอเป็นแผ่นที่เลื่อนขึ้นจากแถบด้านล่าง: sheet = 0 เปิดเต็ม, 1 ปิด
+    // ลากลงได้ทุกที่ แผ่นเลื่อนตามนิ้ว มุมบนค่อยๆ โค้ง พื้นหลังมืดลงตามระยะ ปล่อยแล้วปิด/เด้งกลับด้วยสปริง
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val heightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        val sheet = remember { Animatable(if (expanded) 0f else 1f) }
+        val sheetSpring = spring<Float>(dampingRatio = 0.86f, stiffness = 380f)
+        LaunchedEffect(expanded) { sheet.animateTo(if (expanded) 0f else 1f, sheetSpring) }
+        if (expanded || sheet.value < 1f) {
+            BackHandler(expanded) { expanded = false }
+            // พื้นหลังมืดลงตามระยะที่แผ่นเปิด
+            Box(Modifier.fillMaxSize().graphicsLayer { alpha = (1f - sheet.value) * 0.45f }.background(androidx.compose.ui.graphics.Color.Black))
+            val corner = with(LocalDensity.current) { 28.dp.toPx() }
+            Box(
+                Modifier.fillMaxSize().graphicsLayer {
+                    translationY = sheet.value * heightPx
+                    val r = (sheet.value * 6f).coerceIn(0f, 1f) * corner
+                    shape = RoundedCornerShape(topStart = r, topEnd = r)
+                    clip = true
+                }
+            ) {
+                NowPlayingScreen(
+                    player, tick, currentSong?.let { actionsFor(it) }.orEmpty(),
+                    onAddToPlaylist = currentSong?.let { s -> { addTarget = s } },
+                    onPlayPause = ::playPause, onPrev = ::prev, onNext = ::next,
+                    onJump = { i -> liveSend { p -> p.seekToDefaultPosition(i); p.resume() } },
+                    onClose = { expanded = false },
+                    onDragBy = { dy -> scope.launch { sheet.snapTo((sheet.value + dy / heightPx).coerceIn(0f, 1f)) } },
+                    onDragStop = { v ->
+                        // ลากเกินหนึ่งในสี่ของจอ หรือปัดลงเร็วๆ = ปิด
+                        if (sheet.value > 0.25f || v > 1800f) {
+                            if (expanded) expanded = false else scope.launch { sheet.animateTo(1f, sheetSpring) }
+                        } else {
+                            scope.launch { sheet.animateTo(0f, sheetSpring) }
+                        }
+                    }
+                )
+            }
+        }
+    }
+    }
 
     cropping?.let { (song, bmp) ->
         CropDialog(bmp, { cropping = null }) { out ->
@@ -318,8 +441,8 @@ fun App(player: MediaController, themeMode: String, onTheme: () -> Unit) {
         }
     }
     renameTarget?.let { s ->
-        TextDialog("เปลี่ยนชื่อเพลง", s.title, "เว้นว่าง = ใช้ชื่อเดิม (เปลี่ยนเฉพาะชื่อที่แสดงในแอป)", { renameTarget = null }) {
-            rename(s, it)
+        SongEditDialog(s, { renameTarget = null }) { title, artist ->
+            rename(s, title, artist)
             renameTarget = null
         }
     }
@@ -357,6 +480,29 @@ fun App(player: MediaController, themeMode: String, onTheme: () -> Unit) {
             confirmButton = { TextButton({ addTarget = null }) { Text("ปิด") } }
         )
     }
+}
+
+// พิมพ์ชื่อเพลง + ศิลปินเองได้ทั้งคู่ (ชื่อเล่น ฯลฯ) ส่วนแก้อัตโนมัติจากเน็ตอยู่ที่ปุ่ม "จัดชื่อเพลง"
+@Composable
+fun SongEditDialog(song: Song, onDismiss: () -> Unit, onOk: (title: String, artist: String) -> Unit) {
+    var title by remember { mutableStateOf(song.title) }
+    var artist by remember { mutableStateOf(song.artist) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("แก้ชื่อเพลง/ศิลปิน") },
+        text = {
+            Column {
+                OutlinedTextField(title, { title = it }, label = { Text("ชื่อเพลง") }, singleLine = true, shape = RoundedCornerShape(12.dp))
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    artist, { artist = it }, label = { Text("ศิลปิน") }, singleLine = true, shape = RoundedCornerShape(12.dp),
+                    supportingText = { Text("เว้นว่าง = ใช้ชื่อจากไฟล์ (เปลี่ยนเฉพาะที่แสดงในแอป)") }
+                )
+            }
+        },
+        confirmButton = { TextButton({ onOk(title.trim(), artist.trim()) }) { Text("ตกลง") } },
+        dismissButton = { TextButton(onDismiss) { Text("ยกเลิก") } }
+    )
 }
 
 @Composable
@@ -424,53 +570,8 @@ fun rememberPosition(player: Player): Pair<Long, Long> {
     return pos to dur
 }
 
-// ตัวเลขเวลาเดินทุก 0.5 วินาที แยกเป็นคอมโพสเซเบิลของตัวเอง จะได้วาดใหม่แค่การ์ดนี้ ไม่ลากทั้งรายการเพลงไปด้วย
-@Composable
-fun NowPlayingCard(player: MediaController, tick: Int, onPlayPause: () -> Unit) {
-    val (pos, dur) = rememberPosition(player)
-    val meta = player.mediaMetadata
-    val coverUri = player.currentMediaItem?.localConfiguration?.uri
-    val colors = MaterialTheme.colorScheme
-    Column(
-        Modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(24.dp))
-            .background(colors.surface)
-            .border(1.dp, colors.outlineVariant, RoundedCornerShape(24.dp))
-            .padding(16.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Cover(coverUri, 96.dp, corner = 16.dp)
-            Column(Modifier.weight(1f).padding(start = 16.dp)) {
-                Text(
-                    meta.title?.toString() ?: "ยังไม่ได้เลือกเพลง",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    meta.artist?.toString() ?: "แตะเพลงในรายการเพื่อเล่น",
-                    style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-        Spacer(Modifier.height(16.dp))
-        SeekBar(player, pos, dur, Modifier.fillMaxWidth())
-        Row(Modifier.fillMaxWidth().padding(top = 4.dp)) {
-            Text(fmtTime(pos), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant, modifier = Modifier.weight(1f))
-            Text(fmtTime(dur), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { player.seekToPreviousMediaItem() }, Modifier.size(52.dp)) { Icon(Icons.Filled.SkipPrevious, "ก่อนหน้า", Modifier.size(28.dp)) }
-            Spacer(Modifier.width(12.dp))
-            FilledIconButton(onClick = onPlayPause, Modifier.size(60.dp)) {
-                Icon(if (player.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (player.isPlaying) "หยุด" else "เล่น", Modifier.size(32.dp))
-            }
-            Spacer(Modifier.width(12.dp))
-            IconButton(onClick = { player.seekToNextMediaItem() }, Modifier.size(52.dp)) { Icon(Icons.Filled.SkipNext, "ถัดไป", Modifier.size(28.dp)) }
-        }
-    }
-}
-
+// หน้ารายการเพลง (แบบแอปเพลงทั่วไป): หัวเป็นชื่อแอป + เครื่องมือ, ค้นหา, รายการเพลง
+// เพลงที่เล่นอยู่ไม่อยู่บนหัวอีกแล้ว แต่ไปอยู่ที่แถบด้านล่างตลอดเวลา แตะแถบเพื่อเปิดหน้าเพลงเต็มจอ
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun NormalScreen(
@@ -483,6 +584,10 @@ fun NormalScreen(
     onPlay: (List<Song>, Int) -> Unit,
     actionsFor: (Song) -> List<RowAction>,
     onPlayPause: () -> Unit,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    onShuffle: () -> Unit,
+    onExpand: () -> Unit,
     onOpenHidden: () -> Unit,
     onOpenPlaylists: () -> Unit,
     onOpenTidy: () -> Unit
@@ -497,100 +602,122 @@ fun NormalScreen(
         }
     }
     val listState = rememberLazyListState()
-    val scope = rememberCoroutineScope()
-    // เลื่อนผ่านการ์ดกำลังเล่นไปแล้ว (เหลือเห็นไม่ถึงครึ่ง) ให้มินิเพลเยอร์โผล่ด้านล่างแทน
-    val cardGonePx = with(LocalDensity.current) { 180.dp.toPx() }
-    val showMini by remember { derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > cardGonePx } }
 
     Box(Modifier.fillMaxSize()) {
-    // ทั้งหน้าเลื่อนไปพร้อมรายการ เหลือช่องค้นหาติดอยู่ด้านบนเสมอ
-    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 20.dp), state = listState, contentPadding = PaddingValues(bottom = 96.dp)) {
-        item(key = "top") {
-            Column {
-                Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        LazyColumn(Modifier.fillMaxSize().padding(horizontal = 20.dp), state = listState, contentPadding = PaddingValues(bottom = 96.dp)) {
+            item(key = "top") {
+                Row(Modifier.padding(top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("LocalPod", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                     IconButton(onClick = onTheme) { Icon(themeIcon(themeMode), "ธีม: ${themeLabel(themeMode)}") }
                     IconButton(onClick = onOpenTidy) { Icon(Icons.Filled.AutoFixHigh, "จัดชื่อเพลง") }
                     IconButton(onClick = onOpenPlaylists) { Icon(Icons.AutoMirrored.Filled.QueueMusic, "Playlist") }
                     IconButton(onClick = onOpenHidden) { Icon(Icons.Outlined.VisibilityOff, "ที่ซ่อนไว้") }
                 }
-                Spacer(Modifier.height(12.dp))
-                NowPlayingCard(player, tick, onPlayPause)
-                Spacer(Modifier.height(12.dp))
             }
-        }
 
-        stickyHeader(key = "search") {
-            Column(Modifier.fillMaxWidth().background(colors.background).padding(vertical = 6.dp)) {
-                OutlinedTextField(
-                    query, { query = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("ค้นหาเพลง ศิลปิน อัลบั้ม") },
-                    leadingIcon = { Icon(Icons.Filled.Search, null) },
-                    trailingIcon = if (query.isNotEmpty()) {
-                        { IconButton({ query = "" }) { Icon(Icons.Filled.Close, "ล้างคำค้น") } }
-                    } else null,
-                    singleLine = true,
-                    shape = RoundedCornerShape(16.dp)
-                )
-                Text(
-                    if (q.isEmpty()) "${songs.size} เพลง" else "พบ ${shown.size} จาก ${songs.size} เพลง",
-                    style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 4.dp, top = 6.dp)
-                )
+            // ช่องค้นหาติดอยู่ด้านบนเสมอระหว่างเลื่อน
+            stickyHeader(key = "search") {
+                Column(Modifier.fillMaxWidth().background(colors.background).padding(top = 6.dp, bottom = 4.dp)) {
+                    OutlinedTextField(
+                        query, { query = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = { Text("ค้นหาเพลง ศิลปิน อัลบั้ม") },
+                        leadingIcon = { Icon(Icons.Filled.Search, null) },
+                        trailingIcon = if (query.isNotEmpty()) {
+                            { IconButton({ query = "" }) { Icon(Icons.Filled.Close, "ล้างคำค้น") } }
+                        } else null,
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp)
+                    )
+                    Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            if (q.isEmpty()) "${songs.size} เพลง" else "พบ ${shown.size} จาก ${songs.size} เพลง",
+                            style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant,
+                            modifier = Modifier.weight(1f).padding(start = 4.dp)
+                        )
+                        if (songs.isNotEmpty()) {
+                            TextButton(onClick = onShuffle) {
+                                Icon(Icons.Filled.Shuffle, null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("สุ่มเล่นทั้งหมด", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
             }
-        }
 
-        if (shown.isEmpty()) {
-            item(key = "empty") {
-                Text(
-                    if (songs.isEmpty()) (if (scanning) "กำลังสแกนเพลง..." else "ไม่พบไฟล์เพลงในเครื่อง") else "ไม่พบเพลงที่ตรงกับ \"$q\"",
-                    Modifier.padding(16.dp), color = colors.onSurfaceVariant
-                )
-            }
-        } else {
-            itemsIndexed(shown, key = { _, s -> s.id }) { i, s ->
-                SongRow(s, s.id.toString() == currentId, { onPlay(shown, i) }, { actionsFor(s) })
+            if (shown.isEmpty()) {
+                item(key = "empty") {
+                    Text(
+                        if (songs.isEmpty()) (if (scanning) "กำลังสแกนเพลง..." else "ไม่พบไฟล์เพลงในเครื่อง") else "ไม่พบเพลงที่ตรงกับ \"$q\"",
+                        Modifier.padding(16.dp), color = colors.onSurfaceVariant
+                    )
+                }
+            } else {
+                itemsIndexed(shown, key = { _, s -> s.id }) { _, s ->
+                    // คิวต้องเป็นเพลงทั้งหมด ไม่ใช่แค่ผลค้นหา (เริ่มที่เพลงที่แตะ)
+                    SongRow(s, s.id.toString() == currentId, { onPlay(songs, songs.indexOfFirst { it.id == s.id }) }, { actionsFor(s) })
+                }
             }
         }
-    }
-    AnimatedVisibility(
-        showMini,
-        Modifier.align(Alignment.BottomCenter).padding(horizontal = 12.dp, vertical = 8.dp),
-        enter = slideInVertically(tween(220, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(220)),
-        exit = slideOutVertically(tween(180, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(180))
-    ) {
-        MiniPlayer(player, tick, onPlayPause) { scope.launch { listState.animateScrollToItem(0) } }
-    }
+        MiniPlayer(
+            player, tick, onPrev, onPlayPause, onNext, onExpand,
+            Modifier.align(Alignment.BottomCenter).padding(horizontal = 10.dp, vertical = 8.dp)
+        )
     }
 }
 
-// แถบเล็กๆ ลอยด้านล่าง: เพลงที่เล่นอยู่ + ปุ่มควบคุม แตะที่ตัวแถบเพื่อกลับขึ้นไปบนสุด
+// แถบเพลงที่เล่นอยู่ ติดด้านล่างตลอด: [ปก ชื่อ/ศิลปิน ......... เล่น/หยุด  ถัดไป]
+// ปุ่มถัดไปอยู่ขวาสุดเสมอ แตะส่วนอื่นของแถบเพื่อเปิดหน้าเพลงเต็มจอ
 @Composable
-fun MiniPlayer(player: MediaController, tick: Int, onPlayPause: () -> Unit, onOpen: () -> Unit) {
+fun MiniPlayer(player: MediaController, tick: Int, onPrev: () -> Unit, onPlayPause: () -> Unit, onNext: () -> Unit, onOpen: () -> Unit, modifier: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
     val (pos, dur) = rememberPosition(player)
     val meta = player.mediaMetadata
-    val shape = RoundedCornerShape(18.dp)
+    val has = player.currentMediaItem != null
+    val pause = player.showsPause()
+    val shape = RoundedCornerShape(16.dp)
     Column(
-        Modifier.fillMaxWidth()
-            .shadow(8.dp, shape)
+        modifier.fillMaxWidth()
+            .shadow(10.dp, shape)
             .clip(shape)
             .background(colors.surface)
-            .border(1.dp, colors.outlineVariant, shape)
-            .clickable { onOpen() }
+            .clickable(enabled = has) { onOpen() }
+            // ปัดแถบขึ้น = เปิดหน้าเพลงเต็มจอ (แบบแอปเพลงทั่วไป)
+            .pointerInput(has) {
+                if (!has) return@pointerInput
+                var total = 0f
+                detectVerticalDragGestures(onDragStart = { total = 0f }) { change, dy ->
+                    total += dy
+                    if (total < -40.dp.toPx()) {
+                        change.consume()
+                        total = 0f
+                        onOpen()
+                    }
+                }
+            }
     ) {
-        Row(Modifier.padding(start = 8.dp, top = 8.dp, bottom = 6.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Cover(player.currentMediaItem?.localConfiguration?.uri, 44.dp, corner = 10.dp)
-            Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
-                Text(meta.title?.toString() ?: "ยังไม่ได้เลือกเพลง", fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(meta.artist?.toString() ?: "กดเล่นเพื่อเริ่มฟัง", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(Modifier.padding(start = 8.dp, top = 8.dp, bottom = 8.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Cover(player.currentMediaItem?.localConfiguration?.uri, 44.dp, corner = 8.dp)
+            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                Text(
+                    meta.title?.toString() ?: "ยังไม่ได้เลือกเพลง",
+                    fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    if (has) meta.artist?.toString() ?: "" else "กดเล่นเพื่อเริ่มฟัง",
+                    style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
             }
-            IconButton({ player.seekToPreviousMediaItem() }) { Icon(Icons.Filled.SkipPrevious, "ก่อนหน้า") }
-            FilledIconButton(onPlayPause, Modifier.size(44.dp)) {
-                Icon(if (player.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (player.isPlaying) "หยุด" else "เล่น")
+            IconButton(onPrev, Modifier.size(44.dp), enabled = has) {
+                Icon(Icons.Filled.SkipPrevious, "ก่อนหน้า", Modifier.size(26.dp), tint = if (has) colors.onSurface else colors.onSurface.copy(alpha = 0.38f))
             }
-            IconButton({ player.seekToNextMediaItem() }) { Icon(Icons.Filled.SkipNext, "ถัดไป") }
+            IconButton(onPlayPause, Modifier.size(48.dp)) {
+                Icon(if (pause) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (pause) "หยุด" else "เล่น", Modifier.size(30.dp), tint = colors.onSurface)
+            }
+            IconButton(onNext, Modifier.size(48.dp)) {
+                Icon(Icons.Filled.SkipNext, "ถัดไป", Modifier.size(28.dp), tint = colors.onSurface)
+            }
         }
         LinearProgressIndicator(
             progress = { if (dur > 0) (pos.toFloat() / dur).coerceIn(0f, 1f) else 0f },
@@ -619,6 +746,7 @@ fun SongRow(s: Song, current: Boolean, onPlay: () -> Unit, actions: () -> List<R
                 )
                 Text(s.artist, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            if (current) Icon(Icons.Filled.GraphicEq, "กำลังเล่น", Modifier.size(18.dp), tint = colors.primary)
             Box {
                 IconButton(onClick = { open = true }) { Icon(Icons.Filled.MoreVert, "ตัวเลือกเพลง", tint = colors.onSurfaceVariant) }
                 DropdownMenu(open, { open = false }) {
@@ -644,6 +772,7 @@ fun PlaylistsScreen(
     onDelete: (Playlist) -> Unit,
     onRemove: (Playlist, Song) -> Unit,
     onAddSongs: (Playlist, List<Song>) -> Unit,
+    onQueue: (Song, Boolean) -> Unit,
     onBack: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
@@ -719,7 +848,9 @@ fun PlaylistsScreen(
             }
             LazyColumn {
                 itemsIndexed(list, key = { _, s -> s.id }) { i, s ->
-                    SongRow(s, s.id.toString() == currentId, { onPlay(list, i) }, { listOf("เอาออกจาก Playlist" to { onRemove(open, s) }) })
+                    SongRow(s, s.id.toString() == currentId, { onPlay(list, i) }, {
+                        listOf("เล่นถัดไป" to { onQueue(s, true) }, "เพิ่มเข้าคิว" to { onQueue(s, false) }, "เอาออกจาก Playlist" to { onRemove(open, s) })
+                    })
                 }
             }
         }
