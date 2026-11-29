@@ -77,7 +77,7 @@ class MainActivity : ComponentActivity() {
                         } else if (permission == "waiting" || c == null) {
                             CircularProgressIndicator(Modifier.align(Alignment.Center))
                         } else {
-                            App(c, themeMode) {
+                            App(c, ::send, themeMode) {
                                 themeMode = ThemePrefs.next(themeMode)
                                 ThemePrefs.save(this@MainActivity, themeMode)
                             }
@@ -88,44 +88,72 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // ต่อกับตัวเล่นเพลง (PlaybackService) ใหม่ทุกครั้งที่กลับเข้าแอป และเมื่อการเชื่อมต่อหลุด
-    // เพราะหลังกดผ่าน widget การเชื่อมต่อเก่าอาจเสียสถานะ (เมนูกดได้แต่คำสั่งเล่นเพลงไม่ถึงตัวเล่น)
-    // ตัวใหม่มาแทนตัวเก่าโดยไม่ล้างค่า controller เป็น null จึงไม่ทำให้หน้าจอ/เมนูที่เปิดอยู่รีเซ็ต
+    // การเชื่อมต่อกับตัวเล่นเพลง (PlaybackService)
+    // บั๊กเดิม: เปิดแอปค้างไว้ หรือออกแล้วกลับเข้าทาง widget การเชื่อมต่ออาจหลุดเงียบๆ (ตัวเล่นถูกปิด/สร้างใหม่)
+    // หน้าจอยังกดได้แต่คำสั่งไม่ถึงตัวเล่น และถ้าต่อใหม่ไม่สำเร็จก็ไม่เคยลองซ้ำ
+    // ตอนนี้: ทุกคำสั่งผ่าน send() ถ้ายังไม่เชื่อมต่อ จะเก็บคำสั่งไว้ ต่อใหม่ แล้วค่อยสั่งทันทีที่ต่อได้ (ลองซ้ำจนสำเร็จระหว่างเปิดแอป)
     private var connecting = false
+    private var started = false
+    private val handler = Handler(Looper.getMainLooper())
+    private val pending = ArrayList<(MediaController) -> Unit>()
+
+    private fun send(action: (MediaController) -> Unit) {
+        val c = controller
+        if (c != null && c.isConnected) {
+            action(c)
+        } else {
+            pending.add(action)
+            connect()
+        }
+    }
 
     private fun connect() {
-        if (connecting) return
+        if (connecting || isDestroyed) return
+        if (controller?.isConnected == true) return
         connecting = true
         val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
         val future = MediaController.Builder(this, token)
             .setListener(object : MediaController.Listener {
                 override fun onDisconnected(controller: MediaController) {
-                    if (this@MainActivity.controller === controller) {
-                        connecting = false
-                        connect()
-                    }
+                    if (this@MainActivity.controller === controller && !isDestroyed) connect()
                 }
             })
             .buildAsync()
         future.addListener({
-            try {
-                val old = controller
-                controller = future.get()
-                // ปล่อยตัวเก่าหลังหน่วงสั้นๆ ให้หน้าจอเลิกฟังตัวเก่าก่อน
-                if (old != null && old !== controller) Handler(Looper.getMainLooper()).postDelayed({ old.release() }, 1000)
-            } catch (e: Exception) {
-                // ต่อไม่ได้ จะลองใหม่ตอนกลับเข้าแอป (onStart)
-            }
             connecting = false
+            try {
+                val c = future.get()
+                if (isDestroyed) {
+                    c.release()
+                    return@addListener
+                }
+                val old = controller
+                controller = c
+                // ปล่อยตัวเก่าหลังหน่วงสั้นๆ ให้หน้าจอเลิกฟังตัวเก่าก่อน
+                if (old != null && old !== c) handler.postDelayed({ old.release() }, 1000)
+                val todo = pending.toList()
+                pending.clear()
+                todo.forEach { it(c) }
+            } catch (e: Exception) {
+                // ต่อไม่ได้ (เช่นตัวเล่นกำลังปิดตัว) ลองใหม่อีกครั้งเร็วๆ ระหว่างที่แอปยังเปิดอยู่
+                if (started || pending.isNotEmpty()) handler.postDelayed({ connect() }, 700)
+            }
         }, ContextCompat.getMainExecutor(this))
     }
 
     override fun onStart() {
         super.onStart()
+        started = true
         connect()
     }
 
+    override fun onStop() {
+        started = false
+        super.onStop()
+    }
+
     override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
         controller?.release()
         super.onDestroy()
     }

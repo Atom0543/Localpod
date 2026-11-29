@@ -1,0 +1,648 @@
+package com.sophonat.localpod
+
+import android.graphics.Bitmap
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.material.icons.filled.Lyrics
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.withFrameMillis
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.media3.common.C
+import androidx.media3.session.MediaController
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+// สีเด่นของภาพปก (เฉลี่ยโดยให้น้ำหนักพิกเซลที่มีสีสด ไม่ใช่ขาว/ดำ/เทา) ใช้ย้อมพื้นหลังหน้าเพลงแบบ YouTube Music
+private fun dominantColor(b: Bitmap): Color? {
+    val small = Bitmap.createScaledBitmap(b, 24, 24, true)
+    var r = 0.0; var g = 0.0; var bl = 0.0; var w = 0.0
+    val hsv = FloatArray(3)
+    for (y in 0 until small.height) for (x in 0 until small.width) {
+        val p = small.getPixel(x, y)
+        android.graphics.Color.colorToHSV(p, hsv)
+        val weight = (hsv[1] * hsv[2]).toDouble() + 0.02 // สีสด+สว่างได้น้ำหนักมาก สีหม่นได้นิดเดียว
+        r += android.graphics.Color.red(p) * weight
+        g += android.graphics.Color.green(p) * weight
+        bl += android.graphics.Color.blue(p) * weight
+        w += weight
+    }
+    if (w <= 0.0) return null
+    return Color((r / w).toFloat() / 255f, (g / w).toFloat() / 255f, (bl / w).toFloat() / 255f)
+}
+
+@Composable
+private fun rememberCoverColor(uri: Uri?): Color? {
+    val context = LocalContext.current
+    val color by produceState<Color?>(null, uri, Covers.version) {
+        value = if (uri == null) null else withContext(Dispatchers.Default) {
+            Covers.load(context, uri, 96)?.let { dominantColor(it) }
+        }
+    }
+    return color
+}
+
+// แถบเวลา + ตัวเลข แยกออกมาให้วาดใหม่ทุก 0.5 วินาทีแค่ส่วนนี้ (ก่อนหน้านี้ทั้งหน้าวาดใหม่ตาม จึงหน่วง)
+@Composable
+private fun ProgressSection(player: MediaController, sub: Color) {
+    val (pos, dur) = rememberPosition(player)
+    SeekBar(player, pos, dur, Modifier.fillMaxWidth())
+    Row(Modifier.fillMaxWidth()) {
+        Text(fmtTime(pos), style = MaterialTheme.typography.labelMedium, color = sub, modifier = Modifier.weight(1f))
+        Text(fmtTime(dur), style = MaterialTheme.typography.labelMedium, color = sub)
+    }
+}
+
+// หน้าเพลงที่เล่นอยู่แบบเต็มจอ หน้าตาแบบแอปเพลงทั่วไป (Apple Music ฯลฯ) ส่วนที่พิเศษของแอปคือหน้า iPod
+// - หัว: ปุ่มย่อ + ขีดจับ (ไม่มีชื่อเพลงบนหัว) ลากลงตรงไหนของหน้าก็ได้ หน้าเลื่อนตามนิ้ว ปล่อยแล้วปิด/เด้งกลับแบบสปริง
+// - พื้นหลังย้อมสีจากภาพปก เปลี่ยนสีนุ่มๆ ตามเพลง
+// - ปัดปกซ้าย/ขวา = เปลี่ยนเพลง
+// - ปุ่ม: [ก่อนหน้า] [เล่น/หยุด] [ถัดไป] แถวล่าง [โหมด] ... [เนื้อเพลง] [คิว]
+@Composable
+fun NowPlayingScreen(
+    player: MediaController,
+    tick: Int, // ไม่ได้อ่านตรงๆ แต่ต้องรับไว้ เพื่อให้หน้าจอวาดใหม่เมื่อ player เปลี่ยน
+    actions: List<RowAction>,
+    onAddToPlaylist: (() -> Unit)?,
+    onPlayPause: () -> Unit,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    onJump: (Int) -> Unit,
+    onClose: () -> Unit,
+    onDragBy: (Float) -> Unit,
+    onDragStop: (velocity: Float) -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val darkTheme = colors.background.luminance() < 0.5f
+    val meta = player.mediaMetadata
+    val uri = player.currentMediaItem?.localConfiguration?.uri
+    val pause = player.showsPause()
+    var tab by rememberSaveable { mutableStateOf(0) } // 0 = หน้าปก, 1 = เนื้อเพลง, 2 = คิว
+    var menu by remember { mutableStateOf(false) }
+    BackHandler(tab != 0) { tab = 0 }
+
+    // สีพื้น: ธีมมืดใช้สีปกแบบเข้ม ธีมสว่างใช้แบบอ่อน ตัวหนังสือจึงอ่านชัดทั้งสองธีม
+    val raw = rememberCoverColor(uri)
+    val tint = raw?.let { if (darkTheme) lerp(it, Color.Black, 0.55f) else lerp(it, Color.White, 0.72f) } ?: colors.background
+    val top by animateColorAsState(tint, tween(600), label = "tint")
+    val fg = colors.onBackground
+    val sub = colors.onSurfaceVariant
+    val swipePx = with(LocalDensity.current) { 72.dp.toPx() }
+    val dragBy by rememberUpdatedState(onDragBy)
+    val dragStop by rememberUpdatedState(onDragStop)
+
+    Box(
+        Modifier.fillMaxSize()
+            .background(colors.background)
+            .background(Brush.verticalGradient(0f to top, 0.75f to colors.background))
+            // ลากลงเพื่อย่อ (รายการคิว/เนื้อเพลงที่เลื่อนได้จะใช้การลากของมันเองก่อน ลากที่หัวแทนได้)
+            .pointerInput(Unit) {
+                val tracker = VelocityTracker()
+                detectVerticalDragGestures(
+                    onDragStart = { tracker.resetTracking() },
+                    onDragEnd = { dragStop(tracker.calculateVelocity().y) },
+                    onDragCancel = { dragStop(0f) }
+                ) { change, dy ->
+                    change.consume()
+                    tracker.addPosition(change.uptimeMillis, change.position)
+                    dragBy(dy)
+                }
+            }
+    ) {
+        Column(Modifier.fillMaxSize().padding(horizontal = 24.dp)) {
+            Box(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                IconButton(onClick = onClose, Modifier.align(Alignment.CenterStart).offset(x = (-12).dp)) {
+                    Icon(Icons.Filled.KeyboardArrowDown, "ย่อหน้าเพลง", Modifier.size(32.dp), tint = fg)
+                }
+                Box(Modifier.align(Alignment.Center).size(width = 40.dp, height = 5.dp).clip(CircleShape).background(fg.copy(alpha = 0.25f)))
+            }
+
+            // พื้นที่กลาง: ภาพปกใหญ่ / เนื้อเพลง / คิว
+            AnimatedContent(
+                tab, Modifier.weight(1f).fillMaxWidth(),
+                transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(150)) }, label = "tab"
+            ) { t ->
+                if (t == 0) {
+                    BoxWithConstraints(Modifier.fillMaxSize().padding(vertical = 20.dp), contentAlignment = Alignment.Center) {
+                        val side = if (maxWidth < maxHeight) maxWidth else maxHeight
+                        // ปกเลื่อนตามนิ้วซ้าย/ขวา ปล่อยแล้วเปลี่ยนเพลงถ้าปัดไกลพอ
+                        val scope = rememberCoroutineScope()
+                        val dx = remember { Animatable(0f) }
+                        // เล่นอยู่ = ปกเต็มขนาด / หยุด = ปกหดลงนิดหน่อย (แบบ Apple Music)
+                        val scale by animateFloatAsState(if (pause) 1f else 0.86f, spring(dampingRatio = 0.7f, stiffness = 300f), label = "scale")
+                        Box(
+                            Modifier
+                                .graphicsLayer {
+                                    translationX = dx.value
+                                    scaleX = scale; scaleY = scale
+                                    alpha = 1f - (abs(dx.value) / (size.width * 1.4f)).coerceIn(0f, 0.6f)
+                                    rotationZ = dx.value / 60f
+                                }
+                                .pointerInput(Unit) {
+                                    detectHorizontalDragGestures(
+                                        onDragEnd = {
+                                            val d = dx.value
+                                            if (d < -swipePx) onNext() else if (d > swipePx) onPrev()
+                                            scope.launch { dx.animateTo(0f, spring(dampingRatio = 0.75f, stiffness = 400f)) }
+                                        },
+                                        onDragCancel = { scope.launch { dx.animateTo(0f, spring()) } }
+                                    ) { change, amount ->
+                                        change.consume()
+                                        scope.launch { dx.snapTo(dx.value + amount) }
+                                    }
+                                }
+                                .shadow(24.dp, RoundedCornerShape(16.dp), clip = false)
+                        ) {
+                            Cover(uri, side, corner = 16.dp)
+                        }
+                    }
+                } else if (t == 1) {
+                    LyricsView(player, fg, sub)
+                } else {
+                    QueueList(player, tick, fg, sub, onJump)
+                }
+            }
+
+            // ชื่อเพลง + ปุ่มเพิ่มเข้า Playlist (ตำแหน่งเดียวกับปุ่มหัวใจใน YouTube Music)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        meta.title?.toString() ?: "ยังไม่ได้เลือกเพลง", color = fg,
+                        style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        meta.artist?.toString() ?: "แตะเพลงในรายการเพื่อเล่น", color = sub,
+                        style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                }
+                if (onAddToPlaylist != null) {
+                    IconButton(onClick = onAddToPlaylist) {
+                        Icon(Icons.AutoMirrored.Filled.PlaylistAdd, "เพิ่มเข้า Playlist", Modifier.size(26.dp), tint = fg)
+                    }
+                }
+                Box(Modifier.offset(x = 12.dp)) {
+                    IconButton(onClick = { menu = true }, enabled = actions.isNotEmpty()) {
+                        Icon(Icons.Filled.MoreHoriz, "ตัวเลือกเพลง", tint = fg)
+                    }
+                    DropdownMenu(menu, { menu = false }) {
+                        for ((label, run) in actions) {
+                            DropdownMenuItem(text = { Text(label) }, onClick = { menu = false; run() })
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+            ProgressSection(player, sub)
+            Spacer(Modifier.height(8.dp))
+
+            // ปุ่มหลักแบบแอปเพลงทั่วไป: [ก่อนหน้า] [เล่น/หยุด] [ถัดไป] ถัดไปอยู่ขวาเสมอ
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onPrev, Modifier.size(68.dp)) { Icon(Icons.Filled.SkipPrevious, "ก่อนหน้า", Modifier.size(46.dp), tint = fg) }
+                IconButton(onClick = onPlayPause, Modifier.size(84.dp)) {
+                    Icon(if (pause) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (pause) "หยุด" else "เล่น", Modifier.size(64.dp), tint = fg)
+                }
+                IconButton(onClick = onNext, Modifier.size(68.dp)) { Icon(Icons.Filled.SkipNext, "ถัดไป", Modifier.size(46.dp), tint = fg) }
+            }
+            // แถวล่าง: โหมดเล่น (ตามคิว/วนเพลงนี้/สุ่ม) ซ้าย, เนื้อเพลง + คิว ขวา
+            Row(
+                Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 20.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                PlayModeButton(player)
+                Spacer(Modifier.weight(1f))
+                IconButton(onClick = { tab = if (tab == 1) 0 else 1 }, Modifier.size(48.dp)) {
+                    Icon(Icons.Filled.Lyrics, "เนื้อเพลง", tint = if (tab == 1) colors.primary else fg)
+                }
+                IconButton(onClick = { tab = if (tab == 2) 0 else 2 }, Modifier.size(48.dp)) {
+                    Icon(Icons.AutoMirrored.Filled.QueueMusic, "คิวเพลง", tint = if (tab == 2) colors.primary else fg)
+                }
+            }
+        }
+    }
+}
+
+// คิวเพลง
+// - โหมดตามคิว/วนเพลง: เพลงที่เล่นอยู่ + เพลงถัดไปทั้งหมดตามลำดับ
+// - โหมดสุ่ม: สุ่มจริง ไม่บอกล่วงหน้าว่าเพลงไหนต่อ แสดงแค่เพลงที่เล่นไปแล้ว (แตะเพื่อย้อนกลับ)
+//   + เพลงที่ผู้ใช้สั่ง "เล่นถัดไป"/"เพิ่มเข้าคิว" เอง (เล่นตามลำดับที่สั่ง)
+@Composable
+private fun QueueList(player: MediaController, tick: Int, fg: Color, sub: Color, onJump: (Int) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val shuffle = player.shuffleModeEnabled
+    val cur = player.currentMediaItemIndex
+    val n = player.mediaItemCount
+    // (หัวข้อ, รายการ index) คำนวณใหม่เมื่อคิวเปลี่ยนเท่านั้น
+    val sections = remember(tick, shuffle) {
+        if (n == 0) emptyList()
+        else if (shuffle) listOf(
+            "เล่นไปแล้ว" to (maxOf(0, cur - 50) until cur).toList(),
+            "กำลังเล่น" to listOf(cur),
+            "คิวของคุณ" to (cur + 1 until n).filter { player.getMediaItemAt(it).isQueued() }
+        )
+        else listOf(
+            "กำลังเล่น" to listOf(cur),
+            "ถัดไป" to (cur + 1 until minOf(n, cur + 301)).toList()
+        )
+    }
+    if (sections.isEmpty()) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text("คิวว่าง เลือกเพลงจากรายการเพื่อเริ่มเล่น", color = sub)
+        }
+        return
+    }
+    val state = rememberLazyListState()
+    // เปิดมาให้เห็นเพลงที่เล่นอยู่ (ตอนสุ่ม ประวัติอยู่ด้านบน)
+    val nowRow = remember(sections) {
+        var row = 0
+        for ((title, list) in sections) {
+            if (list.isEmpty() && title != "คิวของคุณ") continue
+            if (title == "กำลังเล่น") break
+            row += 1 + list.size
+        }
+        row
+    }
+    LaunchedEffect(cur) { state.scrollToItem(nowRow) }
+    LazyColumn(Modifier.fillMaxSize().padding(vertical = 12.dp), state = state) {
+        for ((title, list) in sections) {
+            if (list.isEmpty() && title != "คิวของคุณ") continue
+            item(key = "h-$title") {
+                Text(title, color = fg, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 12.dp, bottom = 6.dp))
+            }
+            items(list, key = { "$title-$it" }) { idx -> QueueRow(player, idx, idx == cur, fg, sub, onJump) }
+            if (title == "คิวของคุณ") {
+                item(key = "shuffle-note") {
+                    Text(
+                        if (list.isEmpty()) "กดจุด 3 จุดที่เพลง > \"เล่นถัดไป\" เพื่อจองเพลงถัดไป\nนอกนั้นสุ่มให้อัตโนมัติ" else "หลังจากนี้สุ่มให้อัตโนมัติ",
+                        color = sub, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 8.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QueueRow(player: MediaController, idx: Int, now: Boolean, fg: Color, sub: Color, onJump: (Int) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    if (idx >= player.mediaItemCount) return
+    val item = player.getMediaItemAt(idx)
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+            .background(if (now) fg.copy(alpha = 0.08f) else Color.Transparent)
+            .clickable { onJump(idx) }.padding(horizontal = 6.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Cover(item.localConfiguration?.uri, 44.dp, corner = 8.dp)
+        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+            Text(
+                item.mediaMetadata.title?.toString() ?: "-", color = if (now) colors.primary else fg,
+                fontWeight = if (now) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
+            Text(item.mediaMetadata.artist?.toString() ?: "", color = sub, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (now) Icon(Icons.Filled.GraphicEq, "กำลังเล่น", Modifier.size(18.dp), tint = colors.primary)
+    }
+}
+
+// เนื้อเพลง: ดึงจากอินเทอร์เน็ตครั้งแรก (LRCLIB) แล้วเก็บไว้ในเครื่อง
+// แบบมีเวลา: บรรทัดที่ร้องอยู่เด่นขึ้นและเลื่อนตามเพลงเอง แตะบรรทัดเพื่อกระโดดไปท่อนนั้น
+// หาไม่เจอ/ได้ผิดเพลง: กด "ค้นหาเอง" พิมพ์ชื่อเพลง/ศิลปินเอง ผลที่ได้จะจำไว้กับเพลงนี้
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun LyricsView(player: MediaController, fg: Color, sub: Color) {
+    val context = LocalContext.current
+    val item = player.currentMediaItem
+    val id = item?.mediaId
+    val title = item?.mediaMetadata?.title?.toString().orEmpty()
+    val artist = item?.mediaMetadata?.artist?.toString().orEmpty()
+    var retry by remember { mutableStateOf(0) }
+    var lastError by remember { mutableStateOf("") } // รายละเอียดข้อผิดพลาด ไว้บอกผู้พัฒนาว่าทำไมโหลดไม่ได้
+    var manual by remember(id) { mutableStateOf(false) }
+    var picked by remember(id) { mutableStateOf<LyricsData?>(null) } // ผลจากการค้นเอง
+    // "loading" / "none" / "offline" / LyricsData
+    val upgraded = Lyrics.version // ได้แบบรายคำมาทีหลัง = โหลดใหม่ให้เอง
+    val result by produceState<Any>("loading", id, retry, upgraded) {
+        if (value !is LyricsData) value = "loading" // อัปเกรดอยู่: โชว์ของเดิมไปก่อน ไม่กระพริบเป็นหน้าโหลด
+        if (item == null || id == null) {
+            value = "none"
+            return@produceState
+        }
+        var d = player.duration
+        var tries = 0
+        while (d <= 0 && tries < 50) { kotlinx.coroutines.delay(200); d = player.duration; tries++ }
+        value = withContext(Dispatchers.IO) {
+            try {
+                Lyrics.load(context, id, title, artist, if (d > 0) d / 1000 else 0) ?: "none"
+            } catch (e: Exception) {
+                lastError = "${e.javaClass.simpleName}: ${e.message ?: ""}".take(160)
+                "offline"
+            }
+        }
+    }
+
+    if (manual && id != null) {
+        ManualLyricsSearch(id, title, artist, fg, sub, onDone = { found -> if (found != null) picked = found; manual = false })
+        return
+    }
+
+    val r = picked ?: result
+    if (r !is LyricsData) {
+        Column(Modifier.fillMaxSize().padding(horizontal = 8.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                when (r) {
+                    "loading" -> "กำลังหาเนื้อเพลง..."
+                    "offline" -> "โหลดเนื้อเพลงไม่ได้ ต้องต่ออินเทอร์เน็ตครั้งแรก"
+                    else -> "ไม่พบเนื้อเพลงของเพลงนี้"
+                },
+                color = fg, style = MaterialTheme.typography.titleMedium
+            )
+            if (r == "none") {
+                Text("ค้นด้วย: $title · $artist", color = sub, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
+            }
+            if (r == "offline" && lastError.isNotBlank()) {
+                Text(lastError, color = sub, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 6.dp))
+            }
+            if (r != "loading") {
+                Row(Modifier.padding(top = 8.dp)) {
+                    androidx.compose.material3.TextButton(onClick = { retry++ }) { Text("ลองใหม่") }
+                    androidx.compose.material3.TextButton(onClick = { manual = true }) { Text("ค้นหาเอง") }
+                }
+            }
+        }
+        return
+    }
+
+    val state = rememberLazyListState()
+    if (r.synced.isEmpty()) {
+        LazyColumn(Modifier.fillMaxSize().padding(vertical = 16.dp), state = state) {
+            item {
+                Text(r.plain, color = fg, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            }
+            item { LyricsCredit(sub, r) { manual = true } }
+        }
+        return
+    }
+
+    // ตำแหน่งเพลงทุกเฟรม (ลื่นแบบ Spotify) + ค่าเลื่อนจังหวะของเพลงนี้
+    // อ่านตำแหน่งเฉพาะในบรรทัดที่กำลังร้อง หน้าจอส่วนอื่นจึงไม่ต้องวาดใหม่ทุกเฟรม
+    var offset by remember(id) { mutableLongStateOf(if (id != null) Lyrics.offset(context, id) else 0L) }
+    // ไฟล์ยาวกว่าต้นฉบับ (MV จาก YouTube): ฟังไฟล์หาจุดที่เพลงเริ่มจริง แล้วหน่วงเนื้อเพลงให้อัตโนมัติ (คำนวณครั้งเดียวต่อเพลง)
+    val fileUri = item?.localConfiguration?.uri
+    val alignKey = "$id@${r.durationMs}"
+    val intro by produceState(if (id != null) AudioAlign.cached(context, alignKey) ?: 0L else 0L, alignKey) {
+        if (id == null || fileUri == null || AudioAlign.cached(context, alignKey) != null) return@produceState
+        var d = player.duration
+        var tries = 0
+        while (d <= 0 && tries < 50) { kotlinx.coroutines.delay(200); d = player.duration; tries++ }
+        value = withContext(Dispatchers.Default) { AudioAlign.introDelay(context, alignKey, fileUri, d, r.durationMs) }
+    }
+    val total = offset - intro // เวลาที่ใช้เทียบเนื้อเพลง = ตำแหน่งเพลง + ปรับเอง - อินโทร
+    val liveOffset by rememberUpdatedState(total)
+    val pos = remember { mutableLongStateOf(0L) }
+    LaunchedEffect(player) {
+        while (true) {
+            withFrameMillis { }
+            pos.longValue = player.currentPosition + liveOffset
+        }
+    }
+    val lines = r.synced
+    val line by remember(lines) { derivedStateOf { lines.indexOfLast { it.ms <= pos.longValue } } }
+    LaunchedEffect(line) {
+        if (line >= 0 && !state.isScrollInProgress) state.animateScrollToItem((line - 2).coerceAtLeast(0))
+    }
+    val style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    var adjusting by remember(id) { mutableStateOf(false) }
+    // ซิงก์ด้วยมือ: กดค้างบรรทัดที่ได้ยินร้องอยู่ตอนนี้ = ตั้งให้บรรทัดนั้นตรงกับตำแหน่งเพลงตอนนี้ (ทั้งเพลงเลื่อนตาม จำไว้ต่อเพลง)
+    fun syncTo(l: LyricLine) {
+        offset = l.ms - player.currentPosition + intro
+        if (id != null) Lyrics.setOffset(context, id, offset)
+        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+        android.widget.Toast.makeText(context, "ตั้งจังหวะตามบรรทัดนี้แล้ว", android.widget.Toast.LENGTH_SHORT).show()
+    }
+    Column(Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(vertical = 16.dp), state = state) {
+            items(lines.size) { i ->
+                val l = lines[i]
+                val next = if (i + 1 < lines.size) lines[i + 1].ms else l.ms + 6000
+                val mod = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                    .combinedClickable(onLongClick = { syncTo(l) }) { player.seekTo((l.ms - total).coerceAtLeast(0)) }.padding(vertical = 8.dp)
+                if (i == line) {
+                    KaraokeLine(l, next, pos, fg, style, mod)
+                } else {
+                    // ร้องไปแล้ว = จางนิดหน่อย / ยังไม่ถึง = จางมาก
+                    Text(l.text.ifBlank { "♪" }, mod, color = fg.copy(alpha = if (i < line) 0.55f else 0.28f), style = style)
+                }
+            }
+            item { LyricsCredit(sub, r) { manual = true } }
+        }
+        // ส่วนปรับจังหวะซ่อนไว้ กด "ปรับจังหวะ" ก่อนถึงจะโผล่ (ค่าที่ปรับจำไว้กับเพลงนี้)
+        if (!adjusting) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                androidx.compose.material3.TextButton(onClick = { adjusting = true }) {
+                    Text(
+                        if (offset != 0L) "ปรับจังหวะ (ตั้งเองไว้แล้ว)" else "ปรับจังหวะ",
+                        color = sub, style = MaterialTheme.typography.labelMedium
+                    )
+                }
+            }
+        } else {
+            Text(
+                "กดค้างที่บรรทัดที่กำลังได้ยินร้องอยู่ เพื่อให้ตรงทั้งเพลง",
+                color = sub, style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            )
+            // ปรับละเอียด: เนื้อมาช้า กด "เร็วขึ้น" / เนื้อมาก่อนเสียง กด "ช้าลง"
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                fun nudge(d: Long) {
+                    offset += d
+                    if (id != null) Lyrics.setOffset(context, id, offset)
+                }
+                androidx.compose.material3.TextButton(onClick = { nudge(-500) }) { Text("ช้าลง 0.5", color = fg, style = MaterialTheme.typography.labelMedium) }
+                androidx.compose.material3.TextButton(onClick = { nudge(500) }) { Text("เร็วขึ้น 0.5", color = fg, style = MaterialTheme.typography.labelMedium) }
+                if (offset != 0L) {
+                    androidx.compose.material3.TextButton(onClick = { nudge(-offset) }) { Text("ล้าง", color = sub, style = MaterialTheme.typography.labelMedium) }
+                }
+                androidx.compose.material3.TextButton(onClick = { adjusting = false }) { Text("เสร็จ", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge) }
+            }
+        }
+    }
+}
+// แบ่งข้อความเป็นตัวอักษรที่มองเห็น (สระ/วรรณยุกต์ไทยติดไปกับพยัญชนะ ไม่แยกออกมาลอย)
+private fun graphemes(s: String): List<String> {
+    val it = java.text.BreakIterator.getCharacterInstance()
+    it.setText(s)
+    val out = ArrayList<String>()
+    var start = it.first()
+    var end = it.next()
+    while (end != java.text.BreakIterator.DONE) {
+        out.add(s.substring(start, end))
+        start = end
+        end = it.next()
+    }
+    return out
+}
+
+// บรรทัดที่กำลังร้อง: ตัวอักษรค่อยๆ สว่างขึ้นตามเวลาที่ร้องจริง
+// มีเวลารายคำ (KRC) ใช้ตามนั้น ไม่มีก็กระจายเวลาของบรรทัดให้ทั่วตัวอักษร
+@Composable
+private fun KaraokeLine(l: LyricLine, nextMs: Long, pos: androidx.compose.runtime.LongState, fg: Color, style: androidx.compose.ui.text.TextStyle, modifier: Modifier) {
+    // ไม่มีเวลารายคำ: สว่างทั้งบรรทัดแบบ Spotify (ไม่เดาไล่สีเอง เพราะเดาแล้วไม่ตรงเสียงร้อง)
+    if (l.words.isEmpty()) {
+        Text(l.text.ifBlank { "♪" }, modifier, color = fg, style = style)
+        return
+    }
+    val chunks = remember(l) {
+        val words = l.words.ifEmpty {
+            // ไม่รู้เวลารายคำ: ประมาณว่าร้องจบก่อนบรรทัดถัดไป และไม่ช้ากว่าราว 1/4 วินาทีต่อตัวอักษร
+            val n = graphemes(l.text).size
+            val end = if (l.end > 0) l.end else minOf(nextMs - 150, l.ms + n * 260L + 900)
+            listOf(LyricWord(l.ms, maxOf(end, l.ms + 300), l.text))
+        }
+        words.map { it to graphemes(it.text) }
+    }
+    val dim = fg.copy(alpha = 0.32f)
+    val now = pos.longValue
+    val text = androidx.compose.ui.text.buildAnnotatedString {
+        for ((w, gs) in chunks) {
+            val span = (w.end - w.start).coerceAtLeast(1)
+            val lit = ((now - w.start).toFloat() / span).coerceIn(0f, 1f) * gs.size
+            for ((k, g) in gs.withIndex()) {
+                val a = (lit - k).coerceIn(0f, 1f)
+                pushStyle(androidx.compose.ui.text.SpanStyle(color = lerp(dim, fg, a)))
+                append(g)
+                pop()
+            }
+        }
+    }
+    Text(text, modifier, style = style)
+}
+
+@Composable
+private fun ManualLyricsSearch(id: String, title: String, artist: String, fg: Color, sub: Color, onDone: (LyricsData?) -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var t by remember { mutableStateOf(Lyrics.cleanTitle(title)) }
+    var a by remember { mutableStateOf(Lyrics.cleanArtist(artist).takeUnless { it.startsWith("<unknown", true) }.orEmpty()) }
+    var busy by remember { mutableStateOf(false) }
+    var msg by remember { mutableStateOf("") }
+    Column(Modifier.fillMaxSize().padding(vertical = 16.dp), verticalArrangement = Arrangement.Center) {
+        Text("ค้นหาเนื้อเพลงเอง", color = fg, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(12.dp))
+        androidx.compose.material3.OutlinedTextField(t, { t = it }, Modifier.fillMaxWidth(), label = { Text("ชื่อเพลง") }, singleLine = true, shape = RoundedCornerShape(12.dp))
+        Spacer(Modifier.height(8.dp))
+        androidx.compose.material3.OutlinedTextField(a, { a = it }, Modifier.fillMaxWidth(), label = { Text("ศิลปิน (ไม่ใส่ก็ได้)") }, singleLine = true, shape = RoundedCornerShape(12.dp))
+        if (msg.isNotEmpty()) Text(msg, color = sub, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
+        Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.End) {
+            androidx.compose.material3.TextButton(onClick = { onDone(null) }, enabled = !busy) { Text("ยกเลิก") }
+            androidx.compose.material3.Button(
+                onClick = {
+                    busy = true
+                    msg = "กำลังค้นหา..."
+                    scope.launch {
+                        val found = withContext(Dispatchers.IO) {
+                            try { Lyrics.search(context, id, t.trim(), a.trim()) } catch (e: Exception) { msg = "ต่ออินเทอร์เน็ตไม่ได้"; null }
+                        }
+                        busy = false
+                        if (found != null) onDone(found) else if (msg == "กำลังค้นหา...") msg = "ไม่พบ ลองเปลี่ยนชื่อเพลง/ศิลปิน"
+                    }
+                },
+                enabled = !busy && t.isNotBlank()
+            ) { Text("ค้นหา") }
+        }
+    }
+}
+
+@Composable
+private fun LyricsCredit(sub: Color, data: LyricsData, onWrong: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(top = 24.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            (if (data.wordSynced) "ไล่ตามคำร้อง" else if (data.synced.isNotEmpty()) "ทีละบรรทัด (แหล่งนี้ไม่มีเวลารายคำ)" else "ไม่มีจังหวะ") +
+                " · " + data.source.ifBlank { "อินเทอร์เน็ต" }, color = sub, style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
+        androidx.compose.material3.TextButton(onClick = onWrong) { Text("ไม่ใช่เพลงนี้? ค้นหาเอง", style = MaterialTheme.typography.labelMedium) }
+    }
+}

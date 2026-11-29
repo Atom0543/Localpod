@@ -53,6 +53,20 @@ object Covers {
 
     fun hasCustom(context: Context, uri: Uri) = customFile(context, uri).exists()
 
+    // เพลงที่แอปฝังปกลงไฟล์เอง: อ่านปกจากไฟล์ตรงๆ ก่อน (thumbnail ของระบบอาจยังเป็นปกเก่าอยู่สักพัก)
+    private fun embeddedPrefs(context: Context) = context.getSharedPreferences("embedded_covers", Context.MODE_PRIVATE)
+    private val rev = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    fun embeddedChanged(context: Context, uri: Uri) {
+        customFile(context, uri).delete() // ปกจริงอยู่ในไฟล์แล้ว ไม่ต้องเก็บสำเนาในแอป
+        embeddedPrefs(context).edit().putBoolean(uri.toString(), true).apply()
+        rev[uri.toString()] = System.currentTimeMillis()
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            version++
+            onChange?.invoke()
+        }
+    }
+
     fun removeCustom(context: Context, uri: Uri) {
         customFile(context, uri).delete()
         version++
@@ -100,7 +114,7 @@ object Covers {
     }
 
     // key รวมเวลาแก้ไขไฟล์ปกที่ตั้งเอง ตั้งใหม่แล้วจะไม่ได้ภาพเก่าจากแคช
-    private fun key(context: Context, uri: Uri, px: Int) = "$uri@$px@${customFile(context, uri).lastModified()}"
+    private fun key(context: Context, uri: Uri, px: Int) = "$uri@$px@${customFile(context, uri).lastModified()}@${rev[uri.toString()] ?: 0}"
 
     // ภาพปกสำหรับ notification/หน้าล็อก (ใช้ปกที่ตั้งเอง + ตัดแถบแล้ว)
     fun artBytes(context: Context, uri: Uri): ByteArray? {
@@ -124,6 +138,23 @@ object Covers {
                 Bitmap.createScaledBitmap(square, px, px, true)
             }
         }
+        if (bmp == null && embeddedPrefs(context).contains(uri.toString())) {
+            val r = MediaMetadataRetriever()
+            try {
+                r.setDataSource(context, uri)
+                r.embeddedPicture?.let { pic ->
+                    // ไม่ยืดภาพ: ภาพไม่ใช่จัตุรัสก็ตัดกลางให้เป็นจัตุรัส (ซูมเข้า) ภาพจัตุรัสใช้ทั้งภาพ
+                    BitmapFactory.decodeByteArray(pic, 0, pic.size)?.let {
+                        val side = minOf(it.width, it.height)
+                        val sq = if (it.width == it.height) it else Bitmap.createBitmap(it, (it.width - side) / 2, (it.height - side) / 2, side, side)
+                        bmp = Bitmap.createScaledBitmap(sq, px, px, true)
+                    }
+                }
+            } catch (e: Exception) {
+            } finally {
+                r.release()
+            }
+        }
         if (bmp == null && Build.VERSION.SDK_INT >= 29) {
             bmp = try {
                 context.contentResolver.loadThumbnail(uri, Size(px, px), null)
@@ -143,7 +174,8 @@ object Covers {
             }
         }
         // ปกที่ผู้ใช้ตั้งเองครอปมาแล้ว ไม่ต้องตัดขอบซ้ำ
-        val out = bmp?.let { if (custom.exists()) it else trimBars(it) }
+        // ปกที่ผู้ใช้ตั้งเอง / ฝังลงไฟล์เอง ได้ตัดมาเรียบร้อยแล้ว ไม่ต้องตัดขอบซ้ำ (ไม่งั้นปกขอบสีเรียบจะโดนตัดจนดูซูม)
+        val out = bmp?.let { if (custom.exists() || embeddedPrefs(context).contains(uri.toString())) it else trimBars(it) }
         if (out != null) cache.put(k, out) else synchronized(misses) { misses.add(k) }
         return out
     }
@@ -154,6 +186,8 @@ object Covers {
         val w = src.width
         val h = src.height
         if (w < 64 || h < 64) return src
+        // ภาพจัตุรัส: เป็นปกจริงอยู่แล้ว (ไม่ตัด) เว้นแต่เป็นภาพวิดีโอ 16:9 ที่ถูกเติมแถบมืดบนล่างให้เป็นจัตุรัส (เช็กด้านล่าง)
+        val square = kotlin.math.abs(w - h) <= maxOf(w, h) / 20
         val px = IntArray(w * h).also { src.getPixels(it, 0, w, 0, 0, w, h) }
 
         // เส้น (แถว/คอลัมน์) ถือว่าเป็นแถบเมื่อสีเกือบเท่ากันตลอดเส้น
@@ -174,6 +208,18 @@ object Covers {
         if (top >= h) return src // ทั้งภาพสีเดียว
         var bottom = h - 1
         while (bottom > top && row(bottom)) bottom--
+        if (square) {
+            // ต้องมีแถบทั้งบนและล่าง เป็นสีมืด และช่วงกลางเป็นสัดส่วนวิดีโอแนวนอน (4:3 ถึง 16:9 ขึ้นไป) ถึงจะถือว่าเป็นภาพวิดีโอที่เติมแถบ
+            // ปกจัตุรัสจริงที่ขอบเป็นสีพื้นเรียบ (ขาว/สี) จะไม่เข้าเงื่อนไขนี้ จึงไม่โดนตัดจนดูซูม
+            fun dark(y: Int): Boolean {
+                var sum = 0L
+                var x = 0
+                while (x < w) { val p = px[y * w + x]; sum += ((p shr 16) and 255) + ((p shr 8) and 255) + (p and 255); x += 4 }
+                return sum / ((w + 3) / 4) / 3 < 40
+            }
+            val band = w.toFloat() / (bottom - top + 1)
+            if (top == 0 || bottom == h - 1 || !dark(0) || !dark(h - 1) || band < 1.25f || band > 2.1f) return src
+        }
         fun col(x: Int) = uniform(top * w + x, w, bottom - top + 1, 0, bottom - top + 1)
         var left = 0
         while (left < w && col(left)) left++

@@ -80,7 +80,10 @@ fun IpodScreen(
     themeMode: String,
     onTheme: () -> Unit,
     onPlayList: (List<Song>, Int) -> Unit,
-    onPlayPause: () -> Unit
+    onPlayPause: () -> Unit,
+    onShuffle: () -> Unit,
+    onNext: () -> Unit,
+    onPrev: () -> Unit
 ) {
     val stack = remember { mutableStateListOf(Menu("main")) }
 
@@ -103,13 +106,25 @@ fun IpodScreen(
     val haptic = LocalHapticFeedback.current
     val top = stack.last()
 
+    // ฟังก์ชันด้านล่าง (select/rotate) ถูกวงล้อเรียกผ่านตัวที่ Compose จำไว้ ซึ่งอาจค้างเป็นตัวแรกที่สร้างตอนเปิดแอป
+    // (ตอนนั้นรายการเพลงยังว่างเพราะกำลังสแกน: เห็นรายการบนจอแต่กดเล่นไม่ได้ / หลังสแกนใหม่กดแล้วได้เพลงผิดแถว)
+    // จึงอ่านข้อมูลทุกตัวผ่าน State ที่ชี้ค่าล่าสุดเสมอ ไม่ใช้พารามิเตอร์ตรงๆ
+    val liveSongs by rememberUpdatedState(songs)
+    val livePlaylists by rememberUpdatedState(playlists)
+    val livePlayer by rememberUpdatedState(player)
+    val liveTheme by rememberUpdatedState(themeMode)
+    val liveOnTheme by rememberUpdatedState(onTheme)
+    val liveOnPlayList by rememberUpdatedState(onPlayList)
+    val liveOnShuffle by rememberUpdatedState(onShuffle)
+
     fun songsOf(m: Menu): List<Song> {
+        val songs = liveSongs
         if (m.key == "artist") {
             return songs.filter { it.artist == m.arg }
         } else if (m.key == "album") {
             return songs.filter { it.album == m.arg }
         } else if (m.key == "playlist") {
-            val ids = playlists.find { it.name == m.arg }?.songIds.orEmpty()
+            val ids = livePlaylists.find { it.name == m.arg }?.songIds.orEmpty()
             return ids.mapNotNull { id -> songs.find { it.id == id } }
         } else {
             return songs
@@ -122,19 +137,20 @@ fun IpodScreen(
         } else if (m.key == "music") {
             return listOf("Songs", "Artists", "Albums")
         } else if (m.key == "artists") {
-            return songs.map { it.artist }.distinct().sorted()
+            return liveSongs.map { it.artist }.distinct().sorted()
         } else if (m.key == "albums") {
-            return songs.map { it.album }.distinct().sorted()
+            return liveSongs.map { it.album }.distinct().sorted()
         } else if (m.key == "playlists") {
-            return playlists.map { it.name }
+            return livePlaylists.map { it.name }
         } else if (m.key == "songs" || m.key == "artist" || m.key == "album" || m.key == "playlist") {
             return songsOf(m).map { it.title }
         } else if (m.key == "settings") {
-            val shuffle = if (player.shuffleModeEnabled) "On" else "Off"
-            val repeat = if (player.repeatMode == Player.REPEAT_MODE_ALL) "All"
-            else if (player.repeatMode == Player.REPEAT_MODE_ONE) "One"
+            val p = livePlayer
+            val shuffle = if (p.shuffleModeEnabled) "On" else "Off"
+            val repeat = if (p.repeatMode == Player.REPEAT_MODE_ALL) "All"
+            else if (p.repeatMode == Player.REPEAT_MODE_ONE) "One"
             else "Off"
-            return listOf("Shuffle: $shuffle", "Repeat: $repeat", "Theme: ${themeLabel(themeMode)}")
+            return listOf("Shuffle: $shuffle", "Repeat: $repeat", "Theme: ${themeLabel(liveTheme)}")
         } else {
             return emptyList()
         }
@@ -180,9 +196,8 @@ fun IpodScreen(
             } else if (item == "Now playing") {
                 push("now")
             } else if (item == "Shuffle songs") {
-                if (songs.isNotEmpty()) {
-                    player.shuffleModeEnabled = true
-                    onPlayList(songs, songs.indices.random())
+                if (liveSongs.isNotEmpty()) {
+                    liveOnShuffle()
                     push("now")
                 }
             } else if (item == "Artists") {
@@ -205,19 +220,20 @@ fun IpodScreen(
         } else if (top.key == "playlists") {
             push("playlist", item)
         } else if (top.key == "songs" || top.key == "artist" || top.key == "album" || top.key == "playlist") {
-            onPlayList(songsOf(top), sel)
+            liveOnPlayList(songsOf(top), sel)
             push("now")
         } else if (top.key == "settings") {
+            val p = livePlayer
             if (sel == 0) {
-                player.shuffleModeEnabled = !player.shuffleModeEnabled
+                p.shuffleModeEnabled = !p.shuffleModeEnabled
             } else if (sel == 2) {
-                onTheme()
-            } else if (player.repeatMode == Player.REPEAT_MODE_OFF) {
-                player.repeatMode = Player.REPEAT_MODE_ALL
-            } else if (player.repeatMode == Player.REPEAT_MODE_ALL) {
-                player.repeatMode = Player.REPEAT_MODE_ONE
+                liveOnTheme()
+            } else if (p.repeatMode == Player.REPEAT_MODE_OFF) {
+                p.repeatMode = Player.REPEAT_MODE_ALL
+            } else if (p.repeatMode == Player.REPEAT_MODE_ALL) {
+                p.repeatMode = Player.REPEAT_MODE_ONE
             } else {
-                player.repeatMode = Player.REPEAT_MODE_OFF
+                p.repeatMode = Player.REPEAT_MODE_OFF
             }
         }
     }
@@ -241,7 +257,8 @@ fun IpodScreen(
         val backNow by rememberUpdatedState(::back)
         val selectNow by rememberUpdatedState(::select)
         val playPauseNow by rememberUpdatedState(onPlayPause)
-        val playerNow by rememberUpdatedState(player)
+        val nextNow by rememberUpdatedState(onNext)
+        val prevNow by rememberUpdatedState(onPrev)
         // กรอบนอกกว้างกว่าวงล้อ 40dp สูงกว่า 14dp ให้ปุ่มโหมดอยู่ในกรอบทั้งปุ่ม
         // (Compose ไม่ส่งการแตะให้ส่วนของลูกที่ล้นกรอบแม่ ปุ่มที่ยื่นออกนอกวงล้อจึงเคยกดไม่ติดตรงส่วนที่ล้น)
         Box(Modifier.width(304.dp).height(278.dp)) {
@@ -249,8 +266,8 @@ fun IpodScreen(
                 ClickWheel(
                     onRotate = { rotateNow(it) },
                     onMenu = { backNow() },
-                    onPrev = { playerNow.seekToPreviousMediaItem() },
-                    onNext = { playerNow.seekToNextMediaItem() },
+                    onPrev = { prevNow() },
+                    onNext = { nextNow() },
                     onPlayPause = { playPauseNow() },
                     onSelect = { selectNow() }
                 )
@@ -280,9 +297,10 @@ fun IpodDisplay(top: Menu, list: List<String>, player: MediaController, tick: In
     ) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(title, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val on = player.showsPause()
             Icon(
-                if (player.isPlaying) Icons.Filled.PlayArrow else Icons.Filled.Pause, null,
-                Modifier.size(16.dp), tint = if (player.isPlaying) colors.primary else colors.onSurfaceVariant
+                if (on) Icons.Filled.PlayArrow else Icons.Filled.Pause, if (on) "กำลังเล่น" else "หยุดอยู่",
+                Modifier.size(16.dp), tint = if (on) colors.primary else colors.onSurfaceVariant
             )
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(colors.outlineVariant))
@@ -430,7 +448,7 @@ fun IpodProgress(player: MediaController, tick: Int, volume: Float) {
 @Composable
 fun PlayModeButton(player: MediaController, modifier: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
-    fun read() = if (player.repeatMode == Player.REPEAT_MODE_ONE) 1 else if (player.shuffleModeEnabled) 2 else 0
+    fun read() = player.playMode()
     var mode by remember(player) { mutableIntStateOf(read()) }
     DisposableEffect(player) {
         val listener = object : Player.Listener {
@@ -447,14 +465,11 @@ fun PlayModeButton(player: MediaController, modifier: Modifier = Modifier) {
     Box(
         modifier.size(44.dp).clip(CircleShape).background(bg)
             .clickable {
-                // เปลี่ยนทีละครั้ง เคลียร์อีกโหมดให้ไม่ซ้อนกัน
-                val next = (mode + 1) % 3
-                mode = next
-                player.repeatMode = if (next == 1) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-                player.shuffleModeEnabled = next == 2
+                mode = (mode + 1) % 3
+                player.setPlayMode(mode)
             },
         contentAlignment = Alignment.Center
     ) {
-        Icon(icon, when (mode) { 1 -> "วนเพลงนี้"; 2 -> "สุ่ม"; else -> "ตามคิว" }, Modifier.size(22.dp), tint = fg)
+        Icon(icon, MODE_LABELS[mode], Modifier.size(22.dp), tint = fg)
     }
 }

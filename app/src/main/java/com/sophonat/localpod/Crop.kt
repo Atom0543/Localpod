@@ -46,8 +46,9 @@ fun CropDialog(source: Bitmap, onDismiss: () -> Unit, onDone: (Bitmap) -> Unit) 
 
     // ไม่ให้ลากภาพจนเห็นพื้นที่ว่างในกรอบ
     fun clamp(o: Offset, z: Float): Offset {
-        val maxX = (source.width * baseScale * z - v) / 2f
-        val maxY = (source.height * baseScale * z - v) / 2f
+        // ด้านที่พอดีกรอบ ค่านี้ควรเป็น 0 แต่ float ปัดเศษอาจได้ -0.0001 แล้ว coerceIn ช่วงว่างจะ crash
+        val maxX = ((source.width * baseScale * z - v) / 2f).coerceAtLeast(0f)
+        val maxY = ((source.height * baseScale * z - v) / 2f).coerceAtLeast(0f)
         return Offset(o.x.coerceIn(-maxX, maxX), o.y.coerceIn(-maxY, maxY))
     }
 

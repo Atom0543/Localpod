@@ -100,7 +100,8 @@ class WidgetState(
     val artist: String,
     val coverUri: Uri?,
     val playing: Boolean,
-    val progress: Int // 0..1000
+    val progress: Int, // 0..1000
+    val mode: Int = 0 // Player.playMode(): 0 ตามคิว, 1 วนเพลงนี้, 2 สุ่ม
 )
 
 object WidgetRender {
@@ -129,6 +130,10 @@ object WidgetRender {
     private fun applyBasics(v: RemoteViews, context: Context, st: WidgetState) {
         v.setProgressBar(R.id.widget_progress, 1000, st.progress, false)
         v.setImageViewResource(R.id.widget_play, if (st.playing) R.drawable.ic_w_pause else R.drawable.ic_w_play)
+        // โหมดเล่น: ตามคิว = ไอคอนวนแบบจาง (เหมือนปุ่มในแอป) / วนเพลงนี้ / สุ่ม = ไอคอนเต็ม
+        v.setImageViewResource(R.id.widget_mode, MODE_ICONS[st.mode])
+        v.setInt(R.id.widget_mode, "setImageAlpha", if (st.mode == 0) 110 else 255)
+        v.setContentDescription(R.id.widget_mode, "โหมด: ${MODE_LABELS[st.mode]}")
         // เล่นอยู่ = จานหมุน (ViewFlipper) / หยุด = โชว์ภาพนิ่ง
         v.setViewVisibility(R.id.widget_spin, if (st.playing) View.VISIBLE else View.GONE)
         v.setViewVisibility(R.id.widget_still, if (st.playing) View.GONE else View.VISIBLE)
@@ -164,6 +169,7 @@ object WidgetRender {
                 v.setOnClickPendingIntent(R.id.widget_prev, key(app, WidgetActionReceiver.PREV, 1))
                 v.setOnClickPendingIntent(R.id.widget_play, key(app, WidgetActionReceiver.PLAY_PAUSE, 2))
                 v.setOnClickPendingIntent(R.id.widget_next, key(app, WidgetActionReceiver.NEXT, 3))
+                v.setOnClickPendingIntent(R.id.widget_mode, key(app, WidgetActionReceiver.MODE, 5))
                 v.setOnClickPendingIntent(R.id.widget_root, open)
                 v.setOnClickPendingIntent(R.id.widget_title, open)
                 v.setOnClickPendingIntent(R.id.widget_artist, open)
@@ -207,6 +213,7 @@ class WidgetActionReceiver : BroadcastReceiver() {
         const val PLAY_PAUSE = "com.sophonat.localpod.WIDGET_PLAY_PAUSE"
         const val NEXT = "com.sophonat.localpod.WIDGET_NEXT"
         const val PREV = "com.sophonat.localpod.WIDGET_PREV"
+        const val MODE = "com.sophonat.localpod.WIDGET_MODE"
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -218,7 +225,7 @@ class WidgetActionReceiver : BroadcastReceiver() {
             try {
                 val c = future.get()
                 when (action) {
-                    PLAY_PAUSE -> if (c.mediaItemCount > 0 && c.isPlaying) c.pause() else c.play()
+                    PLAY_PAUSE -> if (c.mediaItemCount > 0 && c.showsPause()) c.pause() else c.resume()
                     NEXT -> if (c.hasNextMediaItem()) {
                         c.seekToNextMediaItem()
                     } else {
@@ -233,6 +240,7 @@ class WidgetActionReceiver : BroadcastReceiver() {
                         }
                     }
                     PREV -> c.seekToPreviousMediaItem()
+                    MODE -> c.cyclePlayMode()
                 }
                 // หน่วงก่อนปล่อย controller ให้คำสั่งส่งถึงตัวเล่นแน่ๆ
                 Handler(Looper.getMainLooper()).postDelayed({
