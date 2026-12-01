@@ -80,6 +80,15 @@ class LyricsTest {
         assertEquals("ใครก็รู้ ใครๆ ก็เตือน", Lyrics.tidyThai("ใครก็รู้ ใครๆ ก็เตือน"))
     }
 
+    // ชื่อสั้นไม่จับคู่กับเพลงอื่นที่ขึ้นต้นเหมือนกัน (7 นาที ของ L.กฮ ไม่มีในฐานข้อมูล ต้องไม่ได้เนื้อเพลง 7 นาทีสุดท้าย)
+    @Test fun noPartialTitle() = org.junit.Assert.assertNull(Lyrics.kugou("7 นาที", "", 0))
+
+    // NetEase: เพลงที่ KuGou/LRCLIB ไม่มีจังหวะ (ตายไปแล้ว) ต้องได้แบบมีจังหวะ
+    @Test fun neteaseThai() {
+        val d = Lyrics.netease("Blues N Tell - ตายไปแล้ว [Official Video]", "Blues N Tell", 221)?.let { Lyrics.parse(it) }
+        assertNotNull(d); assertTrue(d!!.synced.size > 10)
+    }
+
     @Test fun clean() {
         assertEquals("Be The One", Lyrics.cleanTitle("Be The One [MV] feat. Beverly"))
         assertEquals("PANDORA", Lyrics.cleanArtist("PANDORA - Topic"))

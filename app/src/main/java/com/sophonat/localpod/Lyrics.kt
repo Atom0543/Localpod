@@ -51,8 +51,10 @@ object Lyrics {
 
     // ได้แบบรายคำจาก KuGou มาทีหลัง: แทนที่ของเดิมที่เป็นทีละบรรทัด แล้วบอกหน้าจอ
     private fun upgrade(context: Context, id: String, kg: JSONObject) {
-        val data = parse(kg.put("source", "KuGou"))
+        if (!kg.has("source")) kg.put("source", "KuGou") // ผลจาก NetEase ที่ตอบช้าก็ส่งมาทางนี้ เก็บชื่อแหล่งเดิมไว้
+        val data = parse(kg)
         val now = synchronized(memory) { memory[id] }
+        if (now?.source == "พิมพ์เอง") return // เนื้อที่ผู้ใช้ใส่เอง ห้ามทับ
         // ได้แบบรายคำ หรืออย่างน้อยได้ของ KuGou (ข้อความไทยสะอาดกว่า) มาแทน LRCLIB
         val better = (data.wordSynced && now?.wordSynced != true) ||
             (now?.source == "LRCLIB" && data.synced.isNotEmpty() && !now.wordSynced)
@@ -90,13 +92,15 @@ object Lyrics {
         if (have == null) {
             val f = file(context, id)
             if (f.exists()) {
-                have = parse(JSONObject(f.readText()))
+                val saved = JSONObject(f.readText())
+                if (saved.optBoolean("none")) return null // ผู้ใช้บอกว่าเพลงนี้ไม่มีเนื้อ: ไม่ต้องหาอีก
+                have = parse(saved)
                 synchronized(memory) { memory[id] = have }
             }
         }
         if (have != null) {
             // มีอยู่แล้วแต่เป็นทีละบรรทัด: ลองหาแบบรายคำจาก KuGou เบื้องหลัง (ครั้งเดียวต่อการเปิดแอป)
-            if (!have.wordSynced && shouldTryUpgrade(id)) {
+            if (!have.wordSynced && have.source != "พิมพ์เอง" && shouldTryUpgrade(id)) {
                 val app = context.applicationContext
                 pool.submit { try { kugou(title, artist, durationSec)?.let { upgrade(app, id, it) } } catch (e: Exception) { } }
             }
@@ -131,7 +135,9 @@ object Lyrics {
     private fun norm(s: String) = s.lowercase().replace(Regex("""[^\p{L}\p{M}\p{N}]"""), "")
 
     private fun sameNorm(x: String, y: String) =
-        x.isNotEmpty() && y.isNotEmpty() && (x == y || (minOf(x.length, y.length) >= 4 && (x.contains(y) || y.contains(x))))
+        x.isNotEmpty() && y.isNotEmpty() && (x == y || (minOf(x.length, y.length) >= 4 &&
+            // ชื่อหนึ่งอยู่ในอีกชื่อ: ต้องยาวอย่างน้อยครึ่งนึง ("7 นาที" ไม่นับเป็น "7 นาทีสุดท้าย" แต่ "แผลเป็น" = "แผลเป็น (SCAR)")
+            minOf(x.length, y.length) * 2 >= maxOf(x.length, y.length) && (x.contains(y) || y.contains(x))))
 
     // ชื่อไทยในไฟล์บางทีสระ/วรรณยุกต์หาย ("ธรรมดาแสนพเศษ"): เทียบแบบตัดเครื่องหมายบน/ล่างออกอีกรอบ
     private fun same(a: String, b: String): Boolean {
@@ -156,18 +162,94 @@ object Lyrics {
 
     // lateKugou: KuGou ตอบมาหลังหมดเวลารอ (ใช้ LRCLIB ไปก่อนแล้ว) ส่งผลมาให้อัปเกรดทีหลัง
     fun find(title: String, artist: String, durationSec: Long, kugouWaitMs: Long = KUGOU_WAIT_MS, lateKugou: ((JSONObject) -> Unit)? = null): JSONObject? {
-        val kgJob = pool.submit<JSONObject?> { try { kugou(title, artist, durationSec) } catch (e: Exception) { null } }
-        val lrJob = pool.submit<JSONObject?> { lrclib(title, artist, durationSec) }
-        val kg = try { kgJob.get(kugouWaitMs, java.util.concurrent.TimeUnit.MILLISECONDS) } catch (e: Exception) { null }
-        if (kg != null) return kg.put("source", "KuGou")
-        if (lateKugou != null && !kgJob.isDone) {
-            pool.submit { try { kgJob.get(60, java.util.concurrent.TimeUnit.SECONDS)?.let(lateKugou) } catch (e: Exception) { } }
+        // ค้น 3 แหล่งพร้อมกัน แล้วเลือกตามลำดับคุณภาพ: KuGou (ไล่ตามคำ) > NetEase (มีจังหวะ ไทยสะอาด) > LRCLIB
+        // แต่ไม่รอแหล่งที่ช้า (เซิร์ฟเวอร์จีนบนเน็ตมือถือช้ามาก): เลยกำหนดเวลาแล้วใช้ตัวถัดไปที่ได้ผลแล้วทันที
+        // แหล่งที่ดีกว่าแต่ตอบมาทีหลัง ส่งไปอัปเกรดเบื้องหลัง (lateKugou)
+        val kgJob = pool.submit<JSONObject?> { try { kugou(title, artist, durationSec)?.put("source", "KuGou") } catch (e: Exception) { null } }
+        val neJob = pool.submit<JSONObject?> { try { netease(title, artist, durationSec)?.put("source", "NetEase") } catch (e: Exception) { null } }
+        val lrJob = pool.submit<JSONObject?> { lrclib(title, artist, durationSec)?.put("source", "LRCLIB") }
+        fun <T> done(j: java.util.concurrent.Future<T>): T? = if (j.isDone) try { j.get() } catch (e: Exception) { null } else null
+        val start = System.currentTimeMillis()
+        val neWait = kugouWaitMs + 2_000
+        val maxWait = maxOf(neWait, 20_000L)
+        var picked: JSONObject? = null
+        while (true) {
+            val now = System.currentTimeMillis() - start
+            val kg = done(kgJob)
+            if (kg != null) { picked = kg; break }
+            val kgSettled = kgJob.isDone || now >= kugouWaitMs
+            val ne = done(neJob)
+            if (kgSettled && ne != null) { picked = ne; break }
+            val neSettled = neJob.isDone || now >= neWait
+            if (kgSettled && neSettled && lrJob.isDone) {
+                picked = done(lrJob)
+                if (picked == null) {
+                    // LRCLIB พัง (เช่นเน็ตหลุด) และอีกสองแหล่งไม่มีผล: ส่งข้อผิดพลาดให้หน้าจอบอกว่าออฟไลน์
+                    try { lrJob.get() } catch (e: java.util.concurrent.ExecutionException) {
+                        if (!kgJob.isDone || !neJob.isDone) break
+                        throw (e.cause as? Exception) ?: e
+                    }
+                }
+                break
+            }
+            if (now >= maxWait) { picked = done(lrJob); break }
+            Thread.sleep(100)
         }
-        return try {
-            lrJob.get(30, java.util.concurrent.TimeUnit.SECONDS)?.put("source", "LRCLIB")
-        } catch (e: java.util.concurrent.ExecutionException) {
-            throw (e.cause as? Exception) ?: e // ต่อเน็ตไม่ได้: ส่งต่อให้หน้าจอบอกว่าออฟไลน์
+        // แหล่งที่ดีกว่าอาจตอบมาทีหลัง: ส่งไปอัปเกรด (KuGou รายคำ / NetEase แทน LRCLIB)
+        if (lateKugou != null && picked?.optString("source") != "KuGou") {
+            if (!kgJob.isDone) pool.submit { try { kgJob.get(60, java.util.concurrent.TimeUnit.SECONDS)?.let(lateKugou) } catch (e: Exception) { } }
+            if (picked?.optString("source") != "NetEase" && !neJob.isDone) pool.submit { try { neJob.get(60, java.util.concurrent.TimeUnit.SECONDS)?.let(lateKugou) } catch (e: Exception) { } }
         }
+        return picked
+    }
+    // ---------- NetEase Cloud Music (มีเพลงไทย/เอเชียเยอะ เนื้อเพลงมีเวลาต้นบรรทัด) ----------
+    // บรรทัดเครดิตของ NetEase เช่น "作曲 : ...", "制作人 : ..." (ป้ายเป็นอักษรจีน)
+    private val cjkCredit = Regex("""^[^:：]{0,12}[一-鿿][^:：]{0,12}\s*[:：]""")
+
+    internal fun netease(title: String, artist: String, durationSec: Long): JSONObject? {
+        val n = names(title, artist)
+        fun enc(s: String) = URLEncoder.encode(s, "UTF-8").replace("+", "%20")
+        val wantVersion = versionWords.containsMatchIn(title)
+        val keywords = LinkedHashSet<String>()
+        for ((t, a) in n.pairs) keywords.add("$t $a".trim())
+        for (t in n.titles) keywords.add(t)
+        val tried = HashSet<Long>()
+        for (kw in keywords.take(4)) {
+            val songs = get("https://music.163.com/api/search/get?type=1&limit=15&s=${enc(kw)}")
+                ?.let { JSONObject(it).optJSONObject("result")?.optJSONArray("songs") } ?: continue
+            val cands = ArrayList<Pair<Long, Long>>() // id, ความยาว(วินาที)
+            for (i in 0 until songs.length()) {
+                val o = songs.getJSONObject(i)
+                val id = o.optLong("id")
+                if (id == 0L || id in tried) continue
+                val name = o.optString("name")
+                if (!titleMatches(n, name)) continue
+                if (!wantVersion && versionWords.containsMatchIn(name)) continue
+                val singers = o.optJSONArray("artists")
+                val singer = (0 until (singers?.length() ?: 0)).joinToString(", ") { singers!!.getJSONObject(it).optString("name") }
+                val singerOk = artistMatches(n, singer)
+                val d = o.optLong("duration") / 1000
+                val diff = if (durationSec > 0) kotlin.math.abs(d - durationSec) else 0L
+                val ok = if (n.artists.isEmpty()) durationSec <= 0 || diff <= 8
+                else singerOk && (durationSec <= 0 || diff <= 8 || durationSec - d in 0..150)
+                if (ok) cands.add(id to d)
+            }
+            cands.sortBy { if (durationSec > 0) kotlin.math.abs(it.second - durationSec) else 0L }
+            for ((id, d) in cands.take(3)) {
+                tried.add(id)
+                val body = get("https://music.163.com/api/song/lyric?id=$id&lv=1&tv=-1") ?: continue
+                val raw = JSONObject(body).optJSONObject("lrc")?.optString("lyric").orEmpty()
+                if (raw.isBlank() || raw.contains("纯音乐")) continue // ไม่มีเนื้อ / เพลงบรรเลง
+                val songTitle = n.titles.first()
+                val cleaned = raw.lines().filter { line ->
+                    val text = line.replace(Regex("""\[[^\]]*]"""), "").trim()
+                    if (line.trim().startsWith("[") && !Regex("""^\[\d""").containsMatchIn(line.trim())) return@filter false
+                    !(creditLine.containsMatchIn(text) || cjkCredit.containsMatchIn(text) || (text.isNotEmpty() && same(text, songTitle) && text.length <= songTitle.length + 2))
+                }.joinToString("\n")
+                if (stamp.findAll(cleaned).count() >= 4) return JSONObject().put("syncedLyrics", cleaned).put("duration", d)
+            }
+        }
+        return null
     }
 
     // ชื่อเวอร์ชันพิเศษ ถ้าเพลงในเครื่องไม่ได้เป็นเวอร์ชันนั้น อย่าเอาเนื้อ/จังหวะของเวอร์ชันนั้นมา (เทียบทั้งคำ: "Alive" ไม่นับเป็น live)
@@ -220,7 +302,16 @@ object Lyrics {
         return Names(pairs.toList(), titles, artists, tokens)
     }
 
-    private fun titleMatches(n: Names, name: String) = n.titles.any { same(it, name) }
+    // ชื่อเพลงตรงกัน: ไม่รู้ศิลปิน = ต้องตรงทั้งชื่อ (ไม่นับวงเล็บ เช่น "(Explicit)") กันได้เพลงอื่นที่ชื่อคล้าย ("7 นาที" กับ "นาที")
+    // รู้ศิลปิน (และศิลปินต้องตรงอีกชั้น) = ยอมให้ชื่อต่างกันเล็กน้อยได้
+    private fun titleMatches(n: Names, name: String): Boolean {
+        if (n.artists.isNotEmpty()) return n.titles.any { same(it, name) || same(it, cleanTitle(name)) }
+        fun exact(a: String, b: String): Boolean {
+            val x = norm(cleanTitle(a)); val y = norm(cleanTitle(b))
+            return x.isNotEmpty() && (x == y || x.replace(Regex("""\p{M}"""), "") == y.replace(Regex("""\p{M}"""), ""))
+        }
+        return n.titles.any { exact(it, name) }
+    }
 
     // ให้ส่วนหาปกใช้เทียบชื่อแบบเดียวกัน
     internal fun matchTitle(n: Names, name: String) = titleMatches(n, name)
@@ -473,6 +564,35 @@ object Lyrics {
         return hit
     }
 
+    // เคยกด "ไม่มีเนื้อ" ไว้กับเพลงนี้ไหม
+    fun isMarkedNone(context: Context, id: String): Boolean = try {
+        val f = file(context, id)
+        f.exists() && JSONObject(f.readText()).optBoolean("none")
+    } catch (e: Exception) { false }
+
+    // "ลองใหม่"/"หาใหม่": ล้างค่า "ไม่มีเนื้อ" ที่จำไว้ ให้ค้นจากอินเทอร์เน็ตใหม่จริง
+    fun forgetNone(context: Context, id: String) {
+        if (isMarkedNone(context, id)) file(context, id).delete()
+        synchronized(memory) { memory.remove(id) }
+        upgradeAt.remove(id)
+    }
+    // ผู้ใช้บอกว่า "เพลงนี้ไม่มีเนื้อ" (เนื้อที่หาได้ผิดเพลง และหาเองก็ไม่เจอ): ลบเนื้อผิดทิ้ง และจำไว้ไม่ให้หาให้อีก
+    fun markNone(context: Context, id: String) {
+        val f = file(context, id)
+        f.parentFile?.mkdirs()
+        f.writeText(JSONObject().put("none", true).toString())
+        synchronized(memory) { memory.remove(id) }
+    }
+
+    // ผู้ใช้พิมพ์/วางเนื้อเพลงเอง: มีเวลา [mm:ss.xx] ในเนื้อ = ไล่ตามจังหวะได้ ไม่มี = ข้อความล้วน (จำไว้กับเพลงนี้ ใช้ออฟไลน์ได้)
+    fun saveTyped(context: Context, id: String, text: String): LyricsData? {
+        val body = text.trim()
+        if (body.isEmpty()) return null
+        val o = if (stamp.findAll(body).count() >= 2) JSONObject().put("syncedLyrics", body) else JSONObject().put("plainLyrics", body)
+        upgradeAt[id] = Long.MAX_VALUE // เนื้อที่ผู้ใช้ใส่เอง ไม่ต้องไปหาแบบรายคำมาทับ
+        return store(context, id, o.put("source", "พิมพ์เอง"))
+    }
+
     // ผู้ใช้ค้นเอง: ใช้ผลนี้แทนของเดิมและจำไว้กับเพลงนี้
     fun search(context: Context, id: String, title: String, artist: String): LyricsData? {
         val hit = find(title, artist, 0, 15_000L) ?: return null
@@ -512,7 +632,7 @@ object Lyrics {
         for (line in raw.lines()) {
             val stamps = stamp.findAll(line).toList()
             if (stamps.isEmpty()) continue
-            val text = line.substring(stamps.last().range.last + 1).trim()
+            val text = tidyThai(line.substring(stamps.last().range.last + 1).trim())
             for (m in stamps) {
                 val min = m.groupValues[1].toLong()
                 val sec = m.groupValues[2].toLong()

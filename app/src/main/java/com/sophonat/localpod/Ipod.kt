@@ -133,7 +133,8 @@ fun IpodScreen(
 
     fun entries(m: Menu): List<String> {
         if (m.key == "main") {
-            return listOf("Music", "Artists", "Playlists", "Now playing", "Shuffle songs", "Settings")
+            // Artists อยู่ในเมนู Music แล้ว (Music > Songs / Artists / Albums แบบ iPod จริง) ไม่ต้องซ้ำที่เมนูหลัก
+            return listOf("Music", "Playlists", "Now playing", "Shuffle songs", "Settings")
         } else if (m.key == "music") {
             return listOf("Songs", "Artists", "Albums")
         } else if (m.key == "artists") {
@@ -244,23 +245,19 @@ fun IpodScreen(
 
     BackHandler(stack.size > 1) { back() }
 
-    Column(
-        Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        IpodDisplay(top, entries(top), player, tick, songs.size, vol.toFloat() / maxVol)
-        Spacer(Modifier.height(18.dp))
-        // ส่งให้วงล้อผ่าน State เสมอ: ถ้าวงล้อถือฟังก์ชันตัวเก่าที่จับ songs/เมนูเก่าไว้ (เช่นตอนเปิดแอปที่รายการเพลงยังว่าง)
-        // ปุ่มกดเลือกเพลงจะไม่ทำงาน การเรียกผ่าน State ทำให้ได้ฟังก์ชันล่าสุดทุกครั้ง
-        val rotateNow by rememberUpdatedState(::rotate)
-        val backNow by rememberUpdatedState(::back)
-        val selectNow by rememberUpdatedState(::select)
-        val playPauseNow by rememberUpdatedState(onPlayPause)
-        val nextNow by rememberUpdatedState(onNext)
-        val prevNow by rememberUpdatedState(onPrev)
-        // กรอบนอกกว้างกว่าวงล้อ 40dp สูงกว่า 14dp ให้ปุ่มโหมดอยู่ในกรอบทั้งปุ่ม
-        // (Compose ไม่ส่งการแตะให้ส่วนของลูกที่ล้นกรอบแม่ ปุ่มที่ยื่นออกนอกวงล้อจึงเคยกดไม่ติดตรงส่วนที่ล้น)
+    // ส่งให้วงล้อผ่าน State เสมอ: ถ้าวงล้อถือฟังก์ชันตัวเก่าที่จับ songs/เมนูเก่าไว้ (เช่นตอนเปิดแอปที่รายการเพลงยังว่าง)
+    // ปุ่มกดเลือกเพลงจะไม่ทำงาน การเรียกผ่าน State ทำให้ได้ฟังก์ชันล่าสุดทุกครั้ง
+    val rotateNow by rememberUpdatedState(::rotate)
+    val backNow by rememberUpdatedState(::back)
+    val selectNow by rememberUpdatedState(::select)
+    val playPauseNow by rememberUpdatedState(onPlayPause)
+    val nextNow by rememberUpdatedState(onNext)
+    val prevNow by rememberUpdatedState(onPrev)
+
+    // กรอบนอกกว้างกว่าวงล้อ 40dp สูงกว่า 14dp ให้ปุ่มโหมดอยู่ในกรอบทั้งปุ่ม
+    // (Compose ไม่ส่งการแตะให้ส่วนของลูกที่ล้นกรอบแม่ ปุ่มที่ยื่นออกนอกวงล้อจึงเคยกดไม่ติดตรงส่วนที่ล้น)
+    @Composable
+    fun wheel() {
         Box(Modifier.width(304.dp).height(278.dp)) {
             Box(Modifier.align(Alignment.BottomCenter)) {
                 ClickWheel(
@@ -274,6 +271,29 @@ fun IpodScreen(
             }
             // ปุ่มโหมดเล่น (ไอคอนอย่างเดียว) อยู่มุมขวาบนของวงล้อ
             PlayModeButton(player, Modifier.align(Alignment.TopEnd))
+        }
+    }
+
+    val landscape = androidx.compose.ui.platform.LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+    if (landscape) {
+        // แนวนอน: จอซ้าย วงล้อขวา (วางซ้อนบนล่างไม่พอที่)
+        Row(
+            Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(Modifier.weight(1f)) { IpodDisplay(top, entries(top), player, tick, songs.size, vol.toFloat() / maxVol) }
+            Spacer(Modifier.width(24.dp))
+            wheel()
+        }
+    } else {
+        Column(
+            Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            IpodDisplay(top, entries(top), player, tick, songs.size, vol.toFloat() / maxVol)
+            Spacer(Modifier.height(18.dp))
+            wheel()
         }
     }
 }
