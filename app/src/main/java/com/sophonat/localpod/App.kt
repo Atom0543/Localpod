@@ -176,6 +176,14 @@ fun App(player: MediaController, send: ((MediaController) -> Unit) -> Unit, them
     val tick = rememberPlayerTick(player)
     var screen by remember { mutableStateOf("player") } // player / hidden / playlists / tidy
     val pager = rememberPagerState { 2 }
+    // หน้า iPod ตั้งจอตลอด ไม่หมุนตามการเอียงมือถือ / หน้าอื่นหมุนได้ตามปกติ
+    val ipodPage = pager.settledPage == 1
+    DisposableEffect(ipodPage) {
+        val activity = context as? android.app.Activity
+        activity?.requestedOrientation = if (ipodPage) android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        onDispose { activity?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+    }
 
     var renameTarget by remember { mutableStateOf<Song?>(null) }
     var addTarget by remember { mutableStateOf<Song?>(null) }

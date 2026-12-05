@@ -544,8 +544,13 @@ private fun LyricsView(player: MediaController, id: String?, fg: Color, sub: Col
     }
     val lines = r.synced
     val line by remember(lines) { derivedStateOf { lines.indexOfLast { it.ms <= pos.longValue } } }
+    // บรรทัดที่กำลังร้องอยู่ใกล้ด้านบนเสมอ (เว้นที่ให้เห็นบรรทัดก่อนหน้านิดเดียว)
+    // เดิมเลื่อนไปที่ "2 บรรทัดก่อนหน้า": จอเตี้ย (มือถือเล็ก/แนวนอน) บรรทัดยาวที่ตัดขึ้นบรรทัดใหม่ดันบรรทัดปัจจุบันตกขอบล่างจนมองไม่เห็น
     LaunchedEffect(line) {
-        if (line >= 0 && !state.isScrollInProgress) state.animateScrollToItem((line - 2).coerceAtLeast(0))
+        if (line >= 0 && !state.isScrollInProgress) {
+            val lead = (state.layoutInfo.viewportSize.height * 0.12f).toInt()
+            state.animateScrollToItem(line, -lead)
+        }
     }
     val style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
@@ -558,7 +563,12 @@ private fun LyricsView(player: MediaController, id: String?, fg: Color, sub: Col
         android.widget.Toast.makeText(context, "ตั้งจังหวะตามบรรทัดนี้แล้ว", android.widget.Toast.LENGTH_SHORT).show()
     }
     Column(Modifier.fillMaxSize()) {
-        LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(vertical = 16.dp), state = state) {
+      BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+        // ที่ว่างท้ายรายการเท่าความสูงจอ: ท่อนท้ายๆ ของเพลงก็เลื่อนขึ้นไปอยู่ด้านบนได้ ไม่ค้างอยู่ล่างจอ
+        LazyColumn(
+            Modifier.fillMaxSize().padding(vertical = 16.dp), state = state,
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = maxHeight * 0.75f)
+        ) {
             items(lines.size) { i ->
                 val l = lines[i]
                 val next = if (i + 1 < lines.size) lines[i + 1].ms else l.ms + 6000
@@ -573,6 +583,7 @@ private fun LyricsView(player: MediaController, id: String?, fg: Color, sub: Col
             }
             item { LyricsCredit(sub, r) { manual = true } }
         }
+      }
         // แถบล่างเนื้อเพลง (ไอคอนล้วน มินิมอล): ปรับจังหวะ / เนื้อเพลงผิด
         // กดปรับจังหวะแล้วเปลี่ยนเป็นปุ่มเลื่อน ช้าลง/เร็วขึ้น ทีละ 0.5 วิ (ค่าที่ปรับจำไว้กับเพลงนี้ ใช้ได้แม้ออฟไลน์)
         if (!adjusting) {

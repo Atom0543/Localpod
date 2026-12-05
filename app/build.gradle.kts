@@ -12,8 +12,8 @@ android {
         applicationId = "com.sophonat.localpod"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2"
+        versionCode = 3
+        versionName = "0.3"
     }
 
     // release = เร็วและลื่นกว่า debug มาก (debug ของ Compose ช้าโดยธรรมชาติ) เซ็นด้วยคีย์ debug เพื่อติดตั้งใช้เองได้เลย
