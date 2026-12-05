@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.animation.AnimatedVisibility
@@ -175,6 +176,14 @@ fun App(player: MediaController, send: ((MediaController) -> Unit) -> Unit, them
     val tick = rememberPlayerTick(player)
     var screen by remember { mutableStateOf("player") } // player / hidden / playlists / tidy
     val pager = rememberPagerState { 2 }
+    // หน้า iPod ตั้งจอตลอด ไม่หมุนตามการเอียงมือถือ / หน้าอื่นหมุนได้ตามปกติ
+    val ipodPage = pager.settledPage == 1
+    DisposableEffect(ipodPage) {
+        val activity = context as? android.app.Activity
+        activity?.requestedOrientation = if (ipodPage) android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        onDispose { activity?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+    }
 
     var renameTarget by remember { mutableStateOf<Song?>(null) }
     var addTarget by remember { mutableStateOf<Song?>(null) }
@@ -365,7 +374,8 @@ fun App(player: MediaController, send: ((MediaController) -> Unit) -> Unit, them
     }
 
     Box(Modifier.fillMaxSize()) {
-    Column(Modifier.fillMaxSize()) {
+    // หน้ารายการ/iPod เว้นขอบให้แถบสถานะ แถบนำทาง รอยบาก และคีย์บอร์ด (หน้าเพลงเต็มจอเว้นขอบของตัวเอง)
+    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         HorizontalPager(pager, Modifier.weight(1f), userScrollEnabled = !expanded) { page ->
             if (page == 1) {
                 IpodScreen(songs, playlists, livePlayer, tick, themeMode, onTheme, ::playList, ::playPause, ::shuffleAll, ::next, ::prev)
@@ -375,6 +385,8 @@ fun App(player: MediaController, send: ((MediaController) -> Unit) -> Unit, them
             } else if (screen == "tidy") {
                 TidyScreen(songs, ::applyTidy, ::resetNames) { screen = "player" }
             } else if (screen == "playlists") {
+              // แถบเพลงที่เล่นอยู่ต้องอยู่ด้านล่างเหมือนหน้ารายการเพลง
+              Box(Modifier.fillMaxSize()) {
                 PlaylistsScreen(
                     playlists, songs, player, tick, ::playList,
                     onCreate = { createPlaylist(it) },
@@ -385,6 +397,11 @@ fun App(player: MediaController, send: ((MediaController) -> Unit) -> Unit, them
                     onQueue = ::enqueue,
                     onBack = { screen = "player" }
                 )
+                MiniPlayer(
+                    player, tick, ::prev, ::playPause, ::next, { expanded = true },
+                    Modifier.align(Alignment.BottomCenter).padding(horizontal = 10.dp, vertical = 8.dp)
+                )
+              }
             } else {
                 NormalScreen(
                     songs, scanning, player, tick, themeMode, onTheme, ::playList, ::actionsFor, ::playPause, ::prev, ::next, ::shuffleAll,
@@ -650,6 +667,7 @@ fun NormalScreen(
     onOpenTidy: () -> Unit
 ) {
     val currentId = player.currentMediaItem?.mediaId
+    val playingNow = player.showsPause() // แท่งเสียงที่แถวเพลงเต้นเฉพาะตอนเล่นอยู่
     val colors = MaterialTheme.colorScheme
     var query by rememberSaveable { mutableStateOf("") }
     val q = query.trim()
@@ -675,17 +693,7 @@ fun NormalScreen(
             // ช่องค้นหาติดอยู่ด้านบนเสมอระหว่างเลื่อน
             stickyHeader(key = "search") {
                 Column(Modifier.fillMaxWidth().background(colors.background).padding(top = 6.dp, bottom = 4.dp)) {
-                    OutlinedTextField(
-                        query, { query = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        placeholder = { Text("ค้นหาเพลง ศิลปิน อัลบั้ม") },
-                        leadingIcon = { Icon(Icons.Filled.Search, null) },
-                        trailingIcon = if (query.isNotEmpty()) {
-                            { IconButton({ query = "" }) { Icon(Icons.Filled.Close, "ล้างคำค้น") } }
-                        } else null,
-                        singleLine = true,
-                        shape = RoundedCornerShape(16.dp)
-                    )
+                    SearchField(query, { query = it }, "ค้นหาเพลง ศิลปิน อัลบั้ม")
                     Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             if (q.isEmpty()) "${songs.size} เพลง" else "พบ ${shown.size} จาก ${songs.size} เพลง",
@@ -713,7 +721,7 @@ fun NormalScreen(
             } else {
                 itemsIndexed(shown, key = { _, s -> s.id }) { _, s ->
                     // คิวต้องเป็นเพลงทั้งหมด ไม่ใช่แค่ผลค้นหา (เริ่มที่เพลงที่แตะ)
-                    SongRow(s, s.id.toString() == currentId, { onPlay(songs, songs.indexOfFirst { it.id == s.id }) }, { actionsFor(s) })
+                    SongRow(s, s.id.toString() == currentId, { onPlay(songs, songs.indexOfFirst { it.id == s.id }) }, { actionsFor(s) }, playingNow)
                 }
             }
         }
@@ -786,7 +794,7 @@ fun MiniPlayer(player: MediaController, tick: Int, onPrev: () -> Unit, onPlayPau
 
 // แถวเพลง: ปุ่มจุด 3 จุดท้ายแถว กดแล้วจึงเลือกทำอะไรกับเพลงนั้น
 @Composable
-fun SongRow(s: Song, current: Boolean, onPlay: () -> Unit, actions: () -> List<RowAction>) {
+fun SongRow(s: Song, current: Boolean, onPlay: () -> Unit, actions: () -> List<RowAction>, playing: Boolean = true) {
     val colors = MaterialTheme.colorScheme
     var open by remember { mutableStateOf(false) }
     Column {
@@ -803,7 +811,7 @@ fun SongRow(s: Song, current: Boolean, onPlay: () -> Unit, actions: () -> List<R
                 )
                 Text(s.artist, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            if (current) Icon(Icons.Filled.GraphicEq, "กำลังเล่น", Modifier.size(18.dp), tint = colors.primary)
+            if (current) PlayingBars(colors.primary, playing, Modifier.padding(end = 4.dp))
             Box {
                 IconButton(onClick = { open = true }) { Icon(Icons.Filled.MoreVert, "ตัวเลือกเพลง", tint = colors.onSurfaceVariant) }
                 DropdownMenu(open, { open = false }) {
@@ -868,7 +876,7 @@ fun PlaylistsScreen(
                     Modifier.padding(vertical = 16.dp), color = colors.onSurfaceVariant
                 )
             }
-            LazyColumn {
+            LazyColumn(contentPadding = PaddingValues(bottom = 96.dp)) {
                 itemsIndexed(playlists, key = { _, p -> p.id }) { _, p ->
                     var menu by remember { mutableStateOf(false) }
                     Column {
@@ -903,9 +911,9 @@ fun PlaylistsScreen(
                     Text("  เล่นทั้งหมด (${list.size})")
                 }
             }
-            LazyColumn {
+            LazyColumn(contentPadding = PaddingValues(bottom = 96.dp)) {
                 itemsIndexed(list, key = { _, s -> s.id }) { i, s ->
-                    SongRow(s, s.id.toString() == currentId, { onPlay(list, i) }, {
+                    SongRow(s, s.id.toString() == currentId, { onPlay(list, i) }, playing = player.showsPause(), actions = {
                         listOf("เล่นถัดไป" to { onQueue(s, true) }, "เพิ่มเข้าคิว" to { onQueue(s, false) }, "เอาออกจาก Playlist" to { onRemove(open, s) })
                     })
                 }

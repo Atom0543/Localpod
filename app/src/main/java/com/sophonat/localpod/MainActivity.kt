@@ -61,6 +61,11 @@ class MainActivity : ComponentActivity() {
 
         connect()
 
+        // วาดเต็มจอรวมถึงตรงรอยบากกล้องหน้า (ตอนนอนมือถือรอยบากอยู่ด้านข้าง ไม่งั้นจะเป็นแถบดำ)
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.attributes = window.attributes.apply { layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS }
+        }
+
         setContent {
             val dark = isDark(themeMode)
             // ไอคอนแถบสถานะ/แถบนำทางต้องตัดกับพื้นหลังตามธีม
@@ -68,12 +73,24 @@ class MainActivity : ComponentActivity() {
                 val bar = if (dark) SystemBarStyle.dark(Color.TRANSPARENT) else SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
                 enableEdgeToEdge(statusBarStyle = bar, navigationBarStyle = bar)
             }
+            // นอนมือถือ = เต็มจอ: ซ่อนแถบสถานะ/แถบนำทาง (ปัดจากขอบจอเพื่อเรียกชั่วคราว) / ตั้งมือถือ = แสดงตามปกติ
+            val landscape = androidx.compose.ui.platform.LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+            androidx.compose.runtime.LaunchedEffect(landscape) {
+                val bars = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+                if (landscape) {
+                    bars.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    bars.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+                } else {
+                    bars.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+                }
+            }
             LocalPodTheme(dark) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     val c = controller
-                    Box(Modifier.fillMaxSize().safeDrawingPadding()) {
+                    // ไม่เว้นขอบทั้งแอป: แต่ละหน้าเว้นขอบเอง พื้นหลัง (เช่นสีจากปกในหน้าเพลง) จึงลามถึงขอบจอและรอยบากกล้อง
+                    Box(Modifier.fillMaxSize()) {
                         if (permission == "denied") {
-                            Text("ต้องอนุญาตให้อ่านไฟล์เพลงก่อน (ไปที่ ตั้งค่า > แอป > LocalPod)", Modifier.padding(24.dp))
+                            Text("ต้องอนุญาตให้อ่านไฟล์เพลงก่อน (ไปที่ ตั้งค่า > แอป > LocalPod)", Modifier.safeDrawingPadding().padding(24.dp))
                         } else if (permission == "waiting" || c == null) {
                             CircularProgressIndicator(Modifier.align(Alignment.Center))
                         } else {

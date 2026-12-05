@@ -29,6 +29,8 @@ object AudioAlign {
 
     // fileMs = ความยาวไฟล์ในเครื่อง, lyricsMs = ความยาวเพลงต้นฉบับที่เนื้อเพลงจับเวลาไว้
     // คืนค่า ms ที่ต้องหน่วงเนื้อเพลง (0 = ไม่ต้องเลื่อน)
+    // ถอดเสียงทีละไฟล์เท่านั้น (ตัวเล่นกับหน้าเนื้อเพลงขอพร้อมกัน ตัวหลังรอผลตัวแรก ไม่ถอดซ้ำแย่ง CPU กับเพลงที่เล่นอยู่)
+    @Synchronized
     fun introDelay(context: Context, key: String, uri: Uri, fileMs: Long, lyricsMs: Long): Long {
         cached(context, key)?.let { return it }
         val extra = fileMs - lyricsMs
