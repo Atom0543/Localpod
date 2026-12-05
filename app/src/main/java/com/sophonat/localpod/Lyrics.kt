@@ -29,16 +29,13 @@ object Lyrics {
     // เพิ่มค่าทุกครั้งที่เนื้อเพลงในเครื่องถูกอัปเกรด (เช่นได้แบบรายคำจาก KuGou มาทีหลัง) ให้หน้าจอโหลดใหม่เอง
     var version by androidx.compose.runtime.mutableIntStateOf(0)
 
-    // เวลาที่ลองอัปเกรดเป็นแบบรายคำล่าสุดต่อเพลง: ลองซ้ำได้เมื่อผ่านไป 45 วินาที (KuGou พลาดบ่อย ลองครั้งเดียวไม่พอ)
+    // เพลงที่เพิ่งดาวน์โหลดเนื้อครั้งแรก (เวลาที่เริ่มโหลด): แหล่งที่ดีกว่าที่ตอบช้ามาแทนได้เฉพาะช่วงนี้เท่านั้น
+    // หลังจากนั้นเนื้อเพลงในเครื่อง "แช่แข็ง": ไม่ดึงจากเน็ตมาทับอีก (ทับแล้วจังหวะที่ผู้ใช้ปรับไว้จะไม่ตรง)
     private val upgradeAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private const val UPGRADE_WINDOW_MS = 90_000L
 
-    private fun shouldTryUpgrade(id: String): Boolean {
-        val now = System.currentTimeMillis()
-        val last = upgradeAt[id]
-        if (last != null && now - last < 45_000) return false
-        upgradeAt[id] = now
-        return true
-    }
+    // ปิดช่วงอัปเกรด: ผู้ใช้ปรับจังหวะ / ค้นเอง / พิมพ์เอง / ตั้งว่าไม่มีเนื้อ แล้ว
+    private fun freeze(id: String) { upgradeAt.remove(id) }
 
     private fun store(context: Context, id: String, hit: JSONObject): LyricsData? {
         val data = parse(hit).takeIf { it.synced.isNotEmpty() || it.plain.isNotBlank() } ?: return null
@@ -51,6 +48,9 @@ object Lyrics {
 
     // ได้แบบรายคำจาก KuGou มาทีหลัง: แทนที่ของเดิมที่เป็นทีละบรรทัด แล้วบอกหน้าจอ
     private fun upgrade(context: Context, id: String, kg: JSONObject) {
+        // นอกช่วงดาวน์โหลดครั้งแรก หรือผู้ใช้ปรับจังหวะไว้แล้ว: ห้ามทับ
+        val started = upgradeAt[id] ?: return
+        if (System.currentTimeMillis() - started > UPGRADE_WINDOW_MS || offset(context, id) != 0L) return
         if (!kg.has("source")) kg.put("source", "KuGou") // ผลจาก NetEase ที่ตอบช้าก็ส่งมาทางนี้ เก็บชื่อแหล่งเดิมไว้
         val data = parse(kg)
         val now = synchronized(memory) { memory[id] }
@@ -76,6 +76,7 @@ object Lyrics {
     fun offset(context: Context, id: String): Long = offsets(context).getLong(id, 0L)
 
     fun setOffset(context: Context, id: String, ms: Long) {
+        freeze(id)
         offsets(context).edit().apply { if (ms == 0L) remove(id) else putLong(id, ms) }.apply()
     }
 
@@ -98,14 +99,8 @@ object Lyrics {
                 synchronized(memory) { memory[id] = have }
             }
         }
-        if (have != null) {
-            // มีอยู่แล้วแต่เป็นทีละบรรทัด: ลองหาแบบรายคำจาก KuGou เบื้องหลัง (ครั้งเดียวต่อการเปิดแอป)
-            if (!have.wordSynced && have.source != "พิมพ์เอง" && shouldTryUpgrade(id)) {
-                val app = context.applicationContext
-                pool.submit { try { kugou(title, artist, durationSec)?.let { upgrade(app, id, it) } } catch (e: Exception) { } }
-            }
-            return have
-        }
+        // มีในเครื่องแล้ว = ใช้ของที่จำไว้เลย ไม่ไปค้นเน็ตอีก (เปลี่ยนได้เฉพาะตอนผู้ใช้กดค้นเอง/พิมพ์เอง)
+        if (have != null) return have
         upgradeAt[id] = System.currentTimeMillis()
         val app = context.applicationContext
         val hit = find(title, artist, durationSec, if (patient) 30_000L else KUGOU_WAIT_MS) { late -> upgrade(app, id, late) }
@@ -574,12 +569,13 @@ object Lyrics {
     fun forgetNone(context: Context, id: String) {
         if (isMarkedNone(context, id)) file(context, id).delete()
         synchronized(memory) { memory.remove(id) }
-        upgradeAt.remove(id)
+        freeze(id)
     }
     // ผู้ใช้บอกว่า "เพลงนี้ไม่มีเนื้อ" (เนื้อที่หาได้ผิดเพลง และหาเองก็ไม่เจอ): ลบเนื้อผิดทิ้ง และจำไว้ไม่ให้หาให้อีก
     fun markNone(context: Context, id: String) {
         val f = file(context, id)
         f.parentFile?.mkdirs()
+        freeze(id)
         f.writeText(JSONObject().put("none", true).toString())
         synchronized(memory) { memory.remove(id) }
     }
@@ -589,13 +585,14 @@ object Lyrics {
         val body = text.trim()
         if (body.isEmpty()) return null
         val o = if (stamp.findAll(body).count() >= 2) JSONObject().put("syncedLyrics", body) else JSONObject().put("plainLyrics", body)
-        upgradeAt[id] = Long.MAX_VALUE // เนื้อที่ผู้ใช้ใส่เอง ไม่ต้องไปหาแบบรายคำมาทับ
+        freeze(id) // เนื้อที่ผู้ใช้ใส่เอง ไม่ต้องไปหาแบบรายคำมาทับ
         return store(context, id, o.put("source", "พิมพ์เอง"))
     }
 
     // ผู้ใช้ค้นเอง: ใช้ผลนี้แทนของเดิมและจำไว้กับเพลงนี้
     fun search(context: Context, id: String, title: String, artist: String): LyricsData? {
         val hit = find(title, artist, 0, 15_000L) ?: return null
+        freeze(id) // ผลที่ผู้ใช้เลือกเอง ห้ามผลช้าจากการค้นอัตโนมัติรอบก่อนมาทับ
         return store(context, id, hit)
     }
 

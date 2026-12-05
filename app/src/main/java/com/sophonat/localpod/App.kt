@@ -377,6 +377,8 @@ fun App(player: MediaController, send: ((MediaController) -> Unit) -> Unit, them
             } else if (screen == "tidy") {
                 TidyScreen(songs, ::applyTidy, ::resetNames) { screen = "player" }
             } else if (screen == "playlists") {
+              // แถบเพลงที่เล่นอยู่ต้องอยู่ด้านล่างเหมือนหน้ารายการเพลง
+              Box(Modifier.fillMaxSize()) {
                 PlaylistsScreen(
                     playlists, songs, player, tick, ::playList,
                     onCreate = { createPlaylist(it) },
@@ -387,6 +389,11 @@ fun App(player: MediaController, send: ((MediaController) -> Unit) -> Unit, them
                     onQueue = ::enqueue,
                     onBack = { screen = "player" }
                 )
+                MiniPlayer(
+                    player, tick, ::prev, ::playPause, ::next, { expanded = true },
+                    Modifier.align(Alignment.BottomCenter).padding(horizontal = 10.dp, vertical = 8.dp)
+                )
+              }
             } else {
                 NormalScreen(
                     songs, scanning, player, tick, themeMode, onTheme, ::playList, ::actionsFor, ::playPause, ::prev, ::next, ::shuffleAll,
@@ -861,7 +868,7 @@ fun PlaylistsScreen(
                     Modifier.padding(vertical = 16.dp), color = colors.onSurfaceVariant
                 )
             }
-            LazyColumn {
+            LazyColumn(contentPadding = PaddingValues(bottom = 96.dp)) {
                 itemsIndexed(playlists, key = { _, p -> p.id }) { _, p ->
                     var menu by remember { mutableStateOf(false) }
                     Column {
@@ -896,7 +903,7 @@ fun PlaylistsScreen(
                     Text("  เล่นทั้งหมด (${list.size})")
                 }
             }
-            LazyColumn {
+            LazyColumn(contentPadding = PaddingValues(bottom = 96.dp)) {
                 itemsIndexed(list, key = { _, s -> s.id }) { i, s ->
                     SongRow(s, s.id.toString() == currentId, { onPlay(list, i) }, playing = player.showsPause(), actions = {
                         listOf("เล่นถัดไป" to { onQueue(s, true) }, "เพิ่มเข้าคิว" to { onQueue(s, false) }, "เอาออกจาก Playlist" to { onRemove(open, s) })

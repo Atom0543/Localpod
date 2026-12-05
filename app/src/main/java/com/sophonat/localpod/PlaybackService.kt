@@ -170,8 +170,17 @@ class PlaybackService : MediaSessionService() {
         val title = item.mediaMetadata.title?.toString().orEmpty()
         val artist = item.mediaMetadata.artist?.toString().orEmpty()
         val app = applicationContext
+        val uri = item.localConfiguration?.uri
         Thread {
-            try { Lyrics.load(app, id, title, artist, dur / 1000, patient = true) } catch (e: Exception) { }
+            // งานเบื้องหลังลำดับต่ำ: ไม่แย่ง CPU กับการเล่นเพลง (เสียงไม่กระตุก)
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+            try {
+                val data = Lyrics.load(app, id, title, artist, dur / 1000, patient = true)
+                // หาจุดเริ่มเพลงไว้ล่วงหน้าแล้วจำไว้: เปิดหน้าเนื้อเพลงแล้วจังหวะถูกตั้งแต่แรก ไม่กระโดดทีหลัง
+                if (data != null && data.synced.isNotEmpty() && uri != null) {
+                    AudioAlign.introDelay(app, "$id@${data.durationMs}", uri, dur, data.durationMs)
+                }
+            } catch (e: Exception) { }
         }.start()
     }
 
