@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- ไอคอนแอป LocalPod (โลโก้ iPod + วงโคจร) พื้นดำ ระบบตัดเป็นวงกลม/สี่เหลี่ยมมนตามธีมเครื่อง -->
+<!-- ไอคอนแอป LocalPod แบบ "จอเรโทร": พื้นสีเงิน + หน้าไอพอด (เวกเตอร์ คมทุกขนาดจอ) ระบบตัดเป็นวงกลม/สี่เหลี่ยมมนตามธีมเครื่อง -->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background android:drawable="@color/ic_launcher_background" />
-    <foreground android:drawable="@mipmap/ic_launcher_foreground" />
+    <foreground android:drawable="@drawable/ic_launcher_foreground" />
+    <monochrome android:drawable="@drawable/ic_launcher_monochrome" />
 </adaptive-icon>

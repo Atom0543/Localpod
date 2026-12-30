@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ไอคอนแบบสีเดียวสำหรับธีมไอคอนของ Android 13+ (ระบบลงสีเอง): กรอบจอ + แท่งเสียง + วงล้อ -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <group android:pivotX="54" android:pivotY="56.5" android:scaleX="0.68" android:scaleY="0.68" android:translateY="-2.5">
+        <path android:strokeColor="#FFFFFFFF" android:strokeWidth="5"
+            android:pathData="M30,20.5 H78 A5.5,5.5 0 0 1 83.5,26 V52 A5.5,5.5 0 0 1 78,57.5 H30 A5.5,5.5 0 0 1 24.5,52 V26 A5.5,5.5 0 0 1 30,20.5 Z" />
+        <path android:fillColor="#FFFFFFFF"
+            android:pathData="M34,40 H41 V52 H34 Z M45,30 H52 V52 H45 Z M56,35 H63 V52 H56 Z M67,26 H74 V52 H67 Z" />
+        <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
+            android:pathData="M54,65 A15,15 0 1 1 54,95 A15,15 0 1 1 54,65 Z M54,74.5 A5.5,5.5 0 1 0 54,85.5 A5.5,5.5 0 1 0 54,74.5 Z" />
+    </group>
+</vector>
