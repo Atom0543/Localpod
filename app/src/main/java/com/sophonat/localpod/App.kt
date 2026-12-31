@@ -82,6 +82,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.Checkbox
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -1049,8 +1050,10 @@ fun SeekBar(player: Player, pos: Long, dur: Long, modifier: Modifier = Modifier)
         thumbColor = colors.primary, activeTrackColor = colors.primary, inactiveTrackColor = colors.surfaceVariant,
         disabledThumbColor = colors.outlineVariant, disabledActiveTrackColor = colors.outlineVariant, disabledInactiveTrackColor = colors.surfaceVariant
     )
+    val state = remember { SliderState(value) }
+    state.value = value
     Slider(
-        value, { drag = it },
+        state, { drag = it },
         modifier,
         enabled = dur > 0,
         onValueChangeFinished = {
